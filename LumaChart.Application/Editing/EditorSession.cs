@@ -242,6 +242,13 @@ public sealed class EditorSession
         Changed?.Invoke(this, EventArgs.Empty);
     }
 
+    /// <summary>Drops undo/redo history while keeping the committed document (irreversible mode conversion).</summary>
+    public void ClearHistory()
+    {
+        undo.Clear();
+        redo.Clear();
+    }
+
     public bool TryMarkSaved(long expectedChangeSerial)
     {
         if (ChangeSerial != expectedChangeSerial) return false;
@@ -523,7 +530,48 @@ public sealed class EditorSession
                string.Equals(left.Sound ?? string.Empty, right.Sound ?? string.Empty, StringComparison.Ordinal) &&
                left.Volume == right.Volume &&
                left.Group == right.Group && left.IsDraft == right.IsDraft && left.DraftColumn == right.DraftColumn &&
+               left.VividType == right.VividType && left.VividWidth == right.VividWidth &&
+               left.VividStrict == right.VividStrict && left.VividMine == right.VividMine &&
+               left.VividSideColor == right.VividSideColor && left.VividPlaySound == right.VividPlaySound &&
+               left.VividOpacity == right.VividOpacity && left.VividDirection == right.VividDirection &&
+               Math.Abs(left.VividAngle - right.VividAngle) < 1e-9 &&
+               Math.Abs(left.VividCurve - right.VividCurve) < 1e-9 &&
+               left.VividFlickGlobalColor == right.VividFlickGlobalColor &&
+               left.VividShowExLabel == right.VividShowExLabel &&
+               left.BgCurveBefore == right.BgCurveBefore && left.BgCurveAfter == right.BgCurveAfter &&
+               left.BgFreeBounds == right.BgFreeBounds &&
+               Math.Abs(left.BgStartX - right.BgStartX) < 1e-9 &&
+               Math.Abs(left.BgEndX - right.BgEndX) < 1e-9 &&
+               Math.Abs(left.BgStartWidth - right.BgStartWidth) < 1e-9 &&
+               Math.Abs(left.BgEndWidth - right.BgEndWidth) < 1e-9 &&
+               (left.BgNodes == null && right.BgNodes == null ||
+                left.BgNodes != null && right.BgNodes != null && left.BgNodes.Count == right.BgNodes.Count &&
+                left.BgNodes.Zip(right.BgNodes).All(pair => Math.Abs(pair.First.Beat - pair.Second.Beat) < 1e-9 &&
+                    Math.Abs(pair.First.X - pair.Second.X) < 1e-9 && Math.Abs(pair.First.Width - pair.Second.Width) < 1e-9 &&
+                    pair.First.CurveAfter == pair.Second.CurveAfter)) &&
+               string.Equals(left.VividColor, right.VividColor, StringComparison.OrdinalIgnoreCase) &&
+               left.RmKind == right.RmKind && left.RmX == right.RmX && left.RmFlickUnits == right.RmFlickUnits &&
+               left.RmKeysoundHead == right.RmKeysoundHead &&
+               left.RmKeysoundMiddle == right.RmKeysoundMiddle &&
+               left.RmKeysoundTail == right.RmKeysoundTail &&
+               RmSlidePointsEqual(left.RmSlidePoints, right.RmSlidePoints) &&
                System.Text.Json.Nodes.JsonNode.DeepEquals(left.UnknownData, right.UnknownData);
+    }
+
+    private static bool RmSlidePointsEqual(
+        IReadOnlyList<LumaChart.RmFree.Core.RmSlidePoint>? left,
+        IReadOnlyList<LumaChart.RmFree.Core.RmSlidePoint>? right)
+    {
+        var leftCount = left?.Count ?? 0;
+        var rightCount = right?.Count ?? 0;
+        if (leftCount != rightCount) return false;
+        for (var index = 0; index < leftCount; index++)
+        {
+            var a = left![index];
+            var b = right![index];
+            if (a.Beat != b.Beat || a.X != b.X) return false;
+        }
+        return true;
     }
 
     private static bool TimingContentEquals(TimingEvent? left, TimingEvent? right)
@@ -539,6 +587,7 @@ public sealed class EditorSession
 
     private static bool DocumentEditableContentEquals(ChartDocument left, ChartDocument right) =>
         left.KeyCount == right.KeyCount &&
+        left.IsRmFree == right.IsRmFree && left.RmBarBegin == right.RmBarBegin &&
         MetadataState.From(left.Metadata) == MetadataState.From(right.Metadata) &&
         EntityCollectionsEqual(left.Notes, right.Notes, note => note.Id, NoteContentEquals) &&
         EntityCollectionsEqual(left.Timing, right.Timing, item => item.Id, TimingContentEquals);
@@ -563,7 +612,9 @@ public sealed class EditorSession
         if (!CanEditTiming && !EntityCollectionsEqual(before.Timing, after.Timing, item => item.Id, TimingContentEquals))
             return "Effect";
         if (!CanEditMetadata &&
-            (before.KeyCount != after.KeyCount || MetadataState.From(before.Metadata) != MetadataState.From(after.Metadata)))
+            (before.KeyCount != after.KeyCount || before.IsRmFree != after.IsRmFree ||
+             before.RmBarBegin != after.RmBarBegin ||
+             MetadataState.From(before.Metadata) != MetadataState.From(after.Metadata)))
             return "谱面信息";
         return null;
     }

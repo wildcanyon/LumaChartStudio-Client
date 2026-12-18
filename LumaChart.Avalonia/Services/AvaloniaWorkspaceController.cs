@@ -247,7 +247,8 @@ public sealed class AvaloniaWorkspaceController
         string title,
         string? creator = null,
         string? suggestedName = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        int keyCount = 4)
     {
         title = string.IsNullOrWhiteSpace(title) ? "Untitled" : title.Trim();
         creator = string.IsNullOrWhiteSpace(creator) ? DefaultCreator : creator.Trim();
@@ -261,7 +262,7 @@ public sealed class AvaloniaWorkspaceController
                 Version = "Normal",
                 Bpm = 120
             },
-            KeyCount = 4,
+            KeyCount = Math.Clamp(keyCount, 1, 20),
             Timing = [new TimingEvent { Beat = BeatPosition.Zero, Bpm = 120 }]
         };
         await tabIoGate.WaitAsync(cancellationToken);

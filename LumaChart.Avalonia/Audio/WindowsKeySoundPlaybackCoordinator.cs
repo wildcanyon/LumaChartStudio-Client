@@ -1,6 +1,8 @@
 using System.Collections.Immutable;
+using LumaChart.Application.Editing;
 using LumaChart.Core.Models;
 using LumaChart.Core.Timing;
+using LumaChart.RmFree.Core;
 
 namespace LumaChart.Avalonia.Audio;
 
@@ -108,6 +110,7 @@ internal sealed class WindowsKeySoundPlaybackCoordinator
         {
             if ((noteIndex++ & 255) == 0) cancellationToken.ThrowIfCancellationRequested();
             if (note.IsDraft || hiddenGroups.Contains(note.Group)) continue;
+            if (document.IsVivid4Ksp && note.VividBackground && !note.VividPlaySound) continue;
 
             var noteSound = ResolveExistingReference(note.Sound, sourceDirectory, fileExists);
             var preset = noteSound == null ? globalPreset : KeySoundPreset.Custom;
@@ -115,26 +118,59 @@ internal sealed class WindowsKeySoundPlaybackCoordinator
             // The global editor click is a timing aid and ignores Note.Volume.
             // Only a real per-Note sample applies that Note's authored volume.
             var gain = noteSound == null ? 1f : Math.Clamp(note.Volume / 100f, 0, 1);
-            planned.Add((
-                new WindowsKeySoundPlaybackEvent(
-                    note.Id,
-                    IsLongNoteEnd: false,
-                    timingMap.BeatToMilliseconds(note.Beat),
-                    preset,
-                    customFilePath,
-                    gain),
-                planned.Count));
-            if (options.PlayLongNoteEndSound && note.EndBeat.HasValue)
+            if (note.RmKind == RmNoteKind.Slide)
+            {
+                // RM polylines: the three per-note switches decide whether the
+                // horizontal head / middle / tail steps play a Key sound. A
+                // directional head replaces the base head cue, and a horizontal
+                // tail replaces the ordinary LN end cue (never double-trigger).
+                var keyCount = document.KeyCount;
+                var horizontalHead = RmFreeEditingService.HasDirectionalHead(note, keyCount);
+                var horizontalTail = RmFreeEditingService.HasDirectionalTail(note, keyCount);
+                var emittedBeats = new HashSet<long>();
+                void Emit(BeatPosition beat, bool isLongNoteEnd)
+                {
+                    if (!emittedBeats.Add(RmBeatBridge.ToRmBeat(beat).Ticks)) return;
+                    planned.Add((
+                        new WindowsKeySoundPlaybackEvent(
+                            note.Id,
+                            isLongNoteEnd,
+                            timingMap.BeatToMilliseconds(beat),
+                            preset,
+                            customFilePath,
+                            gain),
+                        planned.Count));
+                }
+                if (!horizontalHead || note.RmKeysoundHead)
+                    Emit(note.Beat, isLongNoteEnd: false);
+                foreach (var step in RmFreeEditingService.GetSlideKeysoundSteps(note, keyCount))
+                    Emit(step.Beat, step.Part == RmSlideKeysoundPart.HorizontalTail);
+                if (!horizontalTail && options.PlayLongNoteEndSound && note.EndBeat.HasValue)
+                    Emit(note.EndBeat.Value, isLongNoteEnd: true);
+            }
+            else
             {
                 planned.Add((
                     new WindowsKeySoundPlaybackEvent(
                         note.Id,
-                        IsLongNoteEnd: true,
-                        timingMap.BeatToMilliseconds(note.EndBeat.Value),
+                        IsLongNoteEnd: false,
+                        timingMap.BeatToMilliseconds(note.Beat),
                         preset,
                         customFilePath,
                         gain),
                     planned.Count));
+                if (options.PlayLongNoteEndSound && note.EndBeat.HasValue)
+                {
+                    planned.Add((
+                        new WindowsKeySoundPlaybackEvent(
+                            note.Id,
+                            IsLongNoteEnd: true,
+                            timingMap.BeatToMilliseconds(note.EndBeat.Value),
+                            preset,
+                            customFilePath,
+                            gain),
+                        planned.Count));
+                }
             }
         }
 

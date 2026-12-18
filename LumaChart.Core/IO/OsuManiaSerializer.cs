@@ -51,7 +51,7 @@ public static class OsuManiaSerializer
                     : LocalizationCatalog.Format("该 osu! 谱面是 Mode: {0}，不是 osu!mania。LumaChart 只支持固定轨道键音谱面。", mode));
         var metadata = ReadPairs(sections.GetValueOrDefault("Metadata"));
         var difficulty = ReadPairs(sections.GetValueOrDefault("Difficulty"));
-        var keyCount = Math.Clamp(ParseCircleSize(difficulty.GetValueOrDefault("CircleSize")), 1, 18);
+        var keyCount = Math.Clamp(ParseCircleSize(difficulty.GetValueOrDefault("CircleSize")), 1, 20);
         var rawTiming = new List<(double Ms, double Bpm, int Order)>();
         var rawScroll = new List<(double Ms, double Multiplier, int Order)>();
         var timingPointOrder = 0;

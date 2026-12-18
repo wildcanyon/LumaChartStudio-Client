@@ -84,7 +84,7 @@ public sealed class WindowsPlaytestSettings
     public IReadOnlyDictionary<int, string[]> KeyBindings => keyBindings;
 
     public string[] BindingsFor(int keyCount) =>
-        keyBindings.TryGetValue(Math.Clamp(keyCount, 1, 18), out var bindings)
+        keyBindings.TryGetValue(Math.Clamp(keyCount, 1, 20), out var bindings)
             ? bindings.ToArray()
             : CreateDefaultBindings(keyCount);
 
@@ -108,7 +108,7 @@ public sealed class WindowsPlaytestSettings
     {
         var next = keyBindings.ToDictionary(pair => pair.Key, pair => pair.Value.ToArray());
         if (bindingKeyCount.HasValue && bindings != null)
-            next[Math.Clamp(bindingKeyCount.Value, 1, 18)] = bindings.ToArray();
+            next[Math.Clamp(bindingKeyCount.Value, 1, 20)] = bindings.ToArray();
         return new WindowsPlaytestSettings(
             autoPlay ?? AutoPlay,
             noteStyle ?? NoteStyle,
@@ -129,7 +129,7 @@ public sealed class WindowsPlaytestSettings
 
     public static string[] CreateDefaultBindings(int keyCount)
     {
-        keyCount = Math.Clamp(keyCount, 1, 18);
+        keyCount = Math.Clamp(keyCount, 1, 20);
         string[]? common = keyCount switch
         {
             1 => ["Space"],
@@ -149,7 +149,7 @@ public sealed class WindowsPlaytestSettings
         string[] extended =
         [
             "Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P", "OemOpenBrackets",
-            "OemCloseBrackets", "A", "S", "D", "F", "J", "K"
+            "OemCloseBrackets", "A", "S", "D", "F", "J", "K", "L", "OemSemicolon"
         ];
         return keyCount <= centered.Length ? centered.ToArray() : extended.Take(keyCount).ToArray();
     }
@@ -176,7 +176,7 @@ public sealed class WindowsPlaytestSettings
         IReadOnlyDictionary<int, string[]>? source)
     {
         var result = new Dictionary<int, string[]>();
-        for (var keyCount = 1; keyCount <= 18; keyCount++)
+        for (var keyCount = 1; keyCount <= 20; keyCount++)
         {
             var candidate = source != null && source.TryGetValue(keyCount, out var configured)
                 ? configured

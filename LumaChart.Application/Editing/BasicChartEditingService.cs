@@ -432,6 +432,11 @@ public static class BasicChartEditingService
                 note.Beat = ApplyRelativeMove(note.Beat, move);
                 if (note.EndBeat.HasValue)
                     note.EndBeat = ApplyRelativeMove(note.EndBeat.Value, move);
+                if (note.RmSlidePoints is { Count: > 0 })
+                {
+                    foreach (var point in note.RmSlidePoints)
+                        point.Beat = RmBeatBridge.ToRmBeat(ApplyRelativeMove(RmBeatBridge.ToBeatPosition(point.Beat), move));
+                }
             }
         });
         return session.ChangeSerial == serial ? 0 : movable.Count;
@@ -706,7 +711,7 @@ public static class BasicChartEditingService
         var artist = RequiredText(edit.Artist, nameof(edit.Artist));
         var creator = RequiredText(edit.Creator, nameof(edit.Creator));
         var version = RequiredText(edit.Version, nameof(edit.Version));
-        if (edit.KeyCount is < 1 or > 18) throw new ArgumentOutOfRangeException(nameof(edit.KeyCount));
+        if (edit.KeyCount is < 1 or > 20) throw new ArgumentOutOfRangeException(nameof(edit.KeyCount));
         if (edit.Bpm.HasValue &&
             (!double.IsFinite(edit.Bpm.Value) || edit.Bpm.Value is <= 0 or > 10000))
             throw new ArgumentOutOfRangeException(nameof(edit.Bpm));

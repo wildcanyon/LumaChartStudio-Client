@@ -27,7 +27,7 @@ public static class ProEditorWorkspaceGeometry
 
     public static int NormalizeTotalColumns(int keyCount, int totalColumns)
     {
-        keyCount = Math.Clamp(keyCount, 1, 18);
+        keyCount = Math.Clamp(keyCount, 1, 20);
         return Math.Clamp(totalColumns, keyCount, MaximumTotalColumns);
     }
 
@@ -36,7 +36,7 @@ public static class ProEditorWorkspaceGeometry
         int totalColumns,
         IEnumerable<ChartNote>? notes = null)
     {
-        keyCount = Math.Clamp(keyCount, 1, 18);
+        keyCount = Math.Clamp(keyCount, 1, 20);
         totalColumns = NormalizeTotalColumns(keyCount, totalColumns);
         var draftColumns = Math.Max(0, totalColumns - keyCount);
         var leftDraftColumns = draftColumns / 2;
@@ -64,7 +64,7 @@ public static class ProEditorWorkspaceGeometry
     }
 
     public static bool IsOfficialColumn(int column, int keyCount) =>
-        column >= 0 && column < Math.Clamp(keyCount, 1, 18);
+        column >= 0 && column < Math.Clamp(keyCount, 1, 20);
 
     public static void ApplyColumn(ChartNote note, int column, int keyCount)
     {

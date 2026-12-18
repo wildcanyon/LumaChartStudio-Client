@@ -176,7 +176,7 @@ public static class WindowsInspectorParityPolicy
     ];
 
     public static IReadOnlyList<WindowsMetadataKeyCountOption> Wpf110MetadataKeyCountOptions { get; } =
-        Enumerable.Range(4, 7)
+        Enumerable.Range(1, 20)
             .Select(value => new WindowsMetadataKeyCountOption(value, $"{value} Keys"))
             .ToArray();
 

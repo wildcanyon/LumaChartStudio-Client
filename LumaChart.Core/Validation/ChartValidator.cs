@@ -1,12 +1,14 @@
 using LumaChart.Core.Localization;
 using LumaChart.Core.Models;
+using LumaChart.RmFree.Core;
 
 namespace LumaChart.Core.Validation;
 
 public enum ChartIssueKind
 {
     OverlappingNotes,
-    CrossingLongNotes
+    CrossingLongNotes,
+    OutOfBounds
 }
 
 public sealed record ChartIssue(
@@ -27,6 +29,8 @@ public static class ChartValidator
     public static IReadOnlyList<ChartIssue> Validate(ChartDocument document)
     {
         ArgumentNullException.ThrowIfNull(document);
+        if (document.IsRmFree) return ValidateRmFree(document);
+        if (document.IsVivid4Ksp) return ValidateVivid(document);
         var issues = new List<ChartIssue>();
 
         foreach (var laneGroup in document.Notes.Where(note => !note.IsDraft)
@@ -72,5 +76,104 @@ public static class ChartValidator
         }
 
         return issues.OrderBy(issue => issue.Beat.Value).ThenBy(issue => issue.Lane).ToArray();
+    }
+
+    /// <summary>
+    /// 4KSP permits wide/overlapping decorations and partially overlapping
+    /// spans. Only two playable notes with identical beat, end, start lane and
+    /// width are "completely overlapping"; everything else is allowed.
+    /// </summary>
+    private static IReadOnlyList<ChartIssue> ValidateVivid(ChartDocument document)
+    {
+        var issues = new List<ChartIssue>();
+        foreach (var group in document.Notes
+                     .Where(note => !note.IsDraft && !note.VividBackground)
+                     .GroupBy(note => (
+                         note.Beat,
+                         End: note.EndBeat,
+                         note.Lane,
+                         Width: Math.Clamp(note.VividWidth <= 0 ? 1 : note.VividWidth, 1, 4)))
+                     .Where(group => group.Count() > 1)
+                     .OrderBy(group => group.Key.Beat.Value)
+                     .ThenBy(group => group.Key.Lane))
+        {
+            issues.Add(new ChartIssue(
+                ChartIssueKind.OverlappingNotes,
+                group.Key.Beat,
+                group.Key.Lane,
+                group.Select(note => note.Id).ToArray(),
+                $"第 {group.Key.Lane + 1} 轨（宽 {group.Key.Width}）在 {group.Key.Beat} 存在完全重叠 Note（部分重叠与背景装饰不算）"));
+        }
+        return issues.OrderBy(issue => issue.Beat.Value).ThenBy(issue => issue.Lane).ToArray();
+    }
+
+    /// <summary>
+    /// Free RM notes live at free x positions and slides legitimately cross
+    /// lanes, so fixed-lane LN overlap/crossing rules do not apply. The one
+    /// structural error is two note heads sharing the exact same beat and free
+    /// x, which Malody's RM editor also refuses to create.
+    /// </summary>
+    private static IReadOnlyList<ChartIssue> ValidateRmFree(ChartDocument document)
+    {
+        var keyCount = document.KeyCount is 4 or 5 or 6 ? document.KeyCount : 4;
+        var issues = new List<ChartIssue>();
+        foreach (var group in document.Notes
+                     .Where(note => !note.IsDraft)
+                     .GroupBy(note => (note.Beat, X: note.EffectiveRmX(keyCount)))
+                     .Where(group => group.Count() > 1)
+                     .OrderBy(group => group.Key.Beat.Value)
+                     .ThenBy(group => group.Key.X))
+        {
+            var lane = RmFreeRules.LaneAtX(keyCount, group.Key.X);
+            issues.Add(new ChartIssue(
+                ChartIssueKind.OverlappingNotes,
+                group.Key.Beat,
+                lane,
+                group.Select(note => note.Id).ToArray(),
+                $"X={group.Key.X} 的同一拍 {group.Key.Beat} 存在完全重叠 Note（折线身体交叉不算重叠）"));
+        }
+
+        // Direction bounds: a Flick's arrow must end inside the 0..255 track,
+        // and every polyline waypoint must stay inside it. Crossing slide
+        // bodies remain legal; only heads participate in duplicate overlap.
+        var spacing = RmFreeRules.LaneSpacing(keyCount);
+        foreach (var note in document.Notes.Where(note => !note.IsDraft).OrderBy(note => note.Beat.Value))
+        {
+            var headX = note.EffectiveRmX(keyCount);
+            var lane = RmFreeRules.LaneAtX(keyCount, headX);
+            if (note.RmKind is RmNoteKind.FlickLeft or RmNoteKind.FlickRight)
+            {
+                var direction = note.RmKind == RmNoteKind.FlickRight ? 1 : -1;
+                var units = Math.Clamp(note.RmFlickUnits, 1, 9);
+                var targetX = headX + direction * units * spacing;
+                if (targetX < RmFreeRules.MinX - 1e-6 || targetX > RmFreeRules.MaxX + 1e-6)
+                {
+                    issues.Add(new ChartIssue(
+                        ChartIssueKind.OutOfBounds,
+                        note.Beat,
+                        lane,
+                        [note.Id],
+                        $"Flick 方向超出轨道边界：X={headX} 向{(direction > 0 ? "右" : "左")} {units} 格，目标 X={targetX:0.##}（允许 0–255）"));
+                }
+            }
+            else if (note.RmKind == RmNoteKind.Slide && note.RmSlidePoints is { Count: > 0 } points)
+            {
+                for (var index = 0; index < points.Count; index++)
+                {
+                    if (points[index].X is >= RmFreeRules.MinX and <= RmFreeRules.MaxX) continue;
+                    issues.Add(new ChartIssue(
+                        ChartIssueKind.OutOfBounds,
+                        RmBeatBridge.ToBeatPosition(points[index].Beat),
+                        lane,
+                        [note.Id],
+                        $"折线第 {index + 1} 个折点 X={points[index].X} 超出 0–255 轨道边界"));
+                }
+            }
+        }
+        return issues
+            .OrderBy(issue => issue.Beat.Value)
+            .ThenBy(issue => issue.Lane)
+            .ThenBy(issue => issue.Kind)
+            .ToArray();
     }
 }

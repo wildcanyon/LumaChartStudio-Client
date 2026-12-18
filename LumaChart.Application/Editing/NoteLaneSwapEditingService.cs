@@ -25,7 +25,7 @@ public static class NoteLaneSwapEditingService
         if (!session.CanEditNotes)
             throw new InvalidOperationException("当前没有编辑 Note 的权限，不能对调 Note。");
 
-        var keyCount = Math.Clamp(session.Document.KeyCount, 1, 18);
+        var keyCount = Math.Clamp(session.Document.KeyCount, 1, 20);
         if (keyCount != SupportedKeyCount)
             throw new InvalidOperationException(
                 $"内外对调只对 {SupportedKeyCount}K 谱面有效（当前 {keyCount}K）。");

@@ -337,11 +337,11 @@ public sealed class MainWindowViewModel
         return result;
     }
 
-    public async Task CreateAsync(string? title = null, string? creator = null)
+    public async Task CreateAsync(string? title = null, string? creator = null, int keyCount = 4)
     {
         var documentTitle = string.IsNullOrWhiteSpace(title) ? "Untitled" : title.Trim();
         var suggestedName = string.IsNullOrWhiteSpace(title) ? "New Chart" : documentTitle;
-        var tab = await workspace.CreateAsync(documentTitle, creator, suggestedName);
+        var tab = await workspace.CreateAsync(documentTitle, creator, suggestedName, keyCount: keyCount);
         Status = AvaloniaLocalizationCatalog.Format("已新建 {0}", tab.DisplayTitle);
         RaiseStateChanged();
         await RefreshLibraryAsync();

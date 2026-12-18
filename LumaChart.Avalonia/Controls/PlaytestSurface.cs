@@ -4,6 +4,8 @@ using Avalonia.Controls;
 using Avalonia.Media;
 using LumaChart.Application.Playtest;
 using LumaChart.Avalonia.Infrastructure;
+using LumaChart.Avalonia.Rendering;
+using LumaChart.Core.Vivid;
 using LumaChart.Core.Models;
 
 namespace LumaChart.Avalonia.Controls;
@@ -55,6 +57,13 @@ public sealed class PlaytestSurface : Control
     private double judgementLinePosition = .84;
     private int lastVisitedNotes;
     private int maximumVisitedNotes;
+    private VsmChart? vsmChart;
+    private VsmScrollMap? vsmScroll;
+    private VsmState? renderState;
+    private bool vsmFrozen;
+    private double vsmFrozenAtMs;
+    private readonly Dictionary<PlaytestRuntimeNote, double> vsmStartByNote = new();
+    private readonly Dictionary<PlaytestRuntimeNote, double> vsmEndByNote = new();
 
     /// <summary>
     /// 快路径时间窗（拍）。<b>只影响走哪条查询路径，不影响画什么</b>：窗内按时间二分，
@@ -101,7 +110,7 @@ public sealed class PlaytestSurface : Control
         // 时间（毫秒）是单调的，二分才成立。
         notes = session.Notes
             .OrderBy(note => note.StartMilliseconds)
-            .ThenBy(note => note.Note.Lane)
+            .ThenBy(note => note.Lane)
             .ThenBy(note => note.StartScrollPosition)
             .ToArray();
         // 另一份按「坐标序」建区间树。坐标非单调（负速、jump、折叠），所以不能二分区间，
@@ -109,7 +118,7 @@ public sealed class PlaytestSurface : Control
         var byPosition = session.Notes
             .OrderBy(note => Math.Min(note.StartScrollPosition, note.EndScrollPosition))
             .ThenBy(note => note.StartMilliseconds)
-            .ThenBy(note => note.Note.Lane)
+            .ThenBy(note => note.Lane)
             .ToArray();
         positionIntervals = BuildPositionIntervals(byPosition, 0, byPosition.Length);
         pressed = new bool[session.KeyCount];
@@ -117,7 +126,38 @@ public sealed class PlaytestSurface : Control
         currentMilliseconds = session.StartMilliseconds;
         currentScrollPosition = session.ScrollPositionAt(
             session.TimingMap.MillisecondsToBeat(currentMilliseconds));
+        InitializeVsm();
         InvalidateVisual();
+    }
+
+    /// <summary>Parses the document's 4KSP .vsm and builds the VSM scroll integrator.</summary>
+    private void InitializeVsm()
+    {
+        vsmChart = null;
+        vsmScroll = null;
+        renderState = null;
+        vsmFrozen = false;
+        vsmFrozenAtMs = 0;
+        if (session == null || !session.Document.IsVivid4Ksp) return;
+        var raw = session.Document.Vivid?.VsmRaw;
+        if (string.IsNullOrWhiteSpace(raw)) return;
+        var parsed = VsmText.Parse(raw, session.TimingMap, "vsm");
+        if (parsed.Mods.Count == 0 && parsed.Proxies == 0) return;
+        vsmChart = parsed;
+        var maxTime = 60000d;
+        if (notes.Count > 0) maxTime = Math.Max(maxTime, notes.Max(note => note.EndMilliseconds) + 5000);
+        var timing = session.TimingMap;
+        vsmScroll = new VsmScrollMap(parsed, t => session.ScrollPositionAt(timing.MillisecondsToBeat(t)), maxTime);
+        vsmStartByNote.Clear();
+        vsmEndByNote.Clear();
+        if (vsmScroll.HasScrollEffects)
+        {
+            foreach (var note in notes)
+            {
+                vsmStartByNote[note] = vsmScroll.PositionAtMs(note.StartMilliseconds);
+                vsmEndByNote[note] = vsmScroll.PositionAtMs(note.EndMilliseconds);
+            }
+        }
     }
 
     public void Configure(WindowsPlaytestSettings settings)
@@ -170,12 +210,52 @@ public sealed class PlaytestSurface : Control
     }
 
     /// <summary>
+    /// VSM scrollspeed/velocity integration changes every note's scroll position, so
+    /// the precomputed position interval tree is stale. Scan all notes by their
+    /// VSM-adjusted coordinates instead (charts are small; this path only runs when
+    /// the VSM actually contains scrollspeed/velocity mods).
+    /// </summary>
+    private void CollectVisibleVsm(double viewportHeight, List<PlaytestRuntimeNote> into)
+    {
+        if (session == null || vsmScroll == null) return;
+        var state = renderState ?? VsmEvaluator.Evaluate(vsmChart, currentMilliseconds);
+        var pixelsPerBeat =
+            WindowsPlaytestScrollVelocityPolicy.PixelsPerScrollBeat(scrollSpeed, baseBpm);
+        var judgementY = state.HasDriven && double.IsFinite(state.Driven)
+            ? state.Driven * viewportHeight
+            : viewportHeight * judgementLinePosition;
+        var nowScroll = vsmScroll.PositionAtMs(vsmFrozen ? vsmFrozenAtMs : currentMilliseconds);
+        var margin = 2.0;
+        var visited = 0;
+        foreach (var note in notes)
+        {
+            visited++;
+            if (note.Completed) continue;
+            var laneMult = state.LaneScrollMultiplier(note.Lane);
+            var headY = judgementY - (VsmStartScroll(note) - nowScroll) * pixelsPerBeat * laneMult + state.YOffset;
+            var tailY = note.IsHold
+                ? judgementY - (VsmEndScroll(note) - nowScroll) * pixelsPerBeat * laneMult + state.YOffset
+                : headY;
+            var top = Math.Min(headY, tailY);
+            var bottom = Math.Max(headY, tailY);
+            if (bottom >= -margin && top <= viewportHeight + margin) into.Add(note);
+        }
+        lastVisitedNotes = visited;
+        maximumVisitedNotes = Math.Max(maximumVisitedNotes, visited);
+    }
+
+    /// <summary>
     /// 可见集合的唯一计算入口。诊断和渲染都走这里，免得两套筛选逻辑各改一半漂掉。
     /// </summary>
     private void CollectVisible(double viewportHeight, List<PlaytestRuntimeNote> into)
     {
         into.Clear();
         if (session == null || !double.IsFinite(viewportHeight) || viewportHeight <= 0) return;
+        if (vsmScroll?.HasScrollEffects == true)
+        {
+            CollectVisibleVsm(viewportHeight, into);
+            return;
+        }
         var pixelsPerBeat =
             WindowsPlaytestScrollVelocityPolicy.PixelsPerScrollBeat(scrollSpeed, baseBpm);
         var judgementY = viewportHeight * judgementLinePosition;
@@ -251,7 +331,7 @@ public sealed class PlaytestSurface : Control
 
     /// <summary>note 的拍号区间。单点 note 两个端点相同。</summary>
     private static (double Head, double Tail) BeatSpan(PlaytestRuntimeNote note) =>
-        note.Note.IsHold
+        note.IsHold
             ? (note.Note.Beat.Value, note.Note.EndBeat?.Value ?? note.Note.Beat.Value)
             : (note.Note.Beat.Value, note.Note.Beat.Value);
 
@@ -266,15 +346,179 @@ public sealed class PlaytestSurface : Control
         var width = Math.Min(size.Width, playfieldWidth);
         var origin = (size.Width - width) / 2;
         var laneWidth = width / Math.Max(1, keyCount);
+        renderState = vsmChart != null && session != null
+            ? VsmEvaluator.Evaluate(vsmChart, currentMilliseconds)
+            : null;
+        if (renderState is { Freeze: > 0.5 })
+        {
+            if (!vsmFrozen)
+            {
+                vsmFrozen = true;
+                vsmFrozenAtMs = currentMilliseconds;
+            }
+        }
+        else vsmFrozen = false;
+        var judgementY = renderState is { HasDriven: true } && double.IsFinite(renderState.Driven)
+            ? renderState.Driven * size.Height
+            : size.Height * judgementLinePosition;
+        judgementY = Math.Clamp(judgementY, -size.Height, size.Height * 2);
+
+        if (renderState != null)
+        {
+            var proxy = renderState.CombinedProxy;
+            var clipRect = new Rect(
+                Math.Clamp(proxy.ClipLeft, 0, 1) * size.Width,
+                Math.Clamp(proxy.ClipTop, 0, 1) * size.Height,
+                Math.Max(0.5, Math.Clamp(proxy.ClipRight - proxy.ClipLeft, 0, 1) * size.Width),
+                Math.Max(0.5, Math.Clamp(proxy.ClipBottom - proxy.ClipTop, 0, 1) * size.Height));
+            var glow = Math.Clamp(renderState.FxGlow, 0, 1.5);
+            var alpha = Math.Clamp(proxy.Alpha, 0, 1);
+            var transform = VsmTransform(proxy, size);
+            if (glow > 0.03)
+            {
+                using (context.PushClip(clipRect))
+                using (context.PushOpacity(alpha * Math.Clamp(glow * 0.9, 0, 0.9)))
+                using (context.PushEffect(new BlurEffect { Radius = 2 + glow * 16 }, new Rect(size)))
+                using (context.PushTransform(transform))
+                    DrawField(context, size, keyCount, width, origin, laneWidth, judgementY);
+            }
+            using (context.PushClip(clipRect))
+            using (context.PushOpacity(alpha))
+            using (context.PushTransform(transform))
+                DrawField(context, size, keyCount, width, origin, laneWidth, judgementY);
+            DrawVsmScreenEffects(context, renderState, size);
+            return;
+        }
+        DrawField(context, size, keyCount, width, origin, laneWidth, judgementY);
+    }
+
+    private void DrawField(DrawingContext context, Size size, int keyCount, double width, double origin,
+        double laneWidth, double judgementY)
+    {
+        var pixelsPerBeat = WindowsPlaytestScrollVelocityPolicy.PixelsPerScrollBeat(scrollSpeed, baseBpm);
         for (var lane = 0; lane < keyCount; lane++)
         {
             context.FillRectangle(
                 lane % 2 == 0 ? LaneABrush : LaneBBrush,
                 new Rect(origin + lane * laneWidth, 0, laneWidth, size.Height));
         }
-        var judgementY = size.Height * judgementLinePosition;
+        if (session?.Document.IsVivid4Ksp == true)
+            DrawVividBackgrounds(context, size.Height, origin, width, judgementY, pixelsPerBeat);
         DrawSlots(context, keyCount, origin, laneWidth, judgementY);
         DrawNotes(context, size.Height, origin, laneWidth, judgementY);
+    }
+
+    private static Matrix VsmTransform(VsmProxyValues proxy, Size size)
+    {
+        var cx = size.Width / 2;
+        var cy = size.Height / 2;
+        var m = Matrix.CreateTranslation(-cx, -cy);
+        m *= Matrix.CreateScale(proxy.Scale * proxy.ScaleX, proxy.Scale * proxy.ScaleY);
+        m *= Matrix.CreateRotation(proxy.RotationZ * Math.PI / 180d);
+        if (Math.Abs(proxy.SkewX) > 1e-9) m *= Matrix.CreateSkew(proxy.SkewX * Math.PI / 180d, 0);
+        m *= Matrix.CreateTranslation(cx + proxy.X, cy + proxy.Y);
+        return m;
+    }
+
+    private double VsmNowScroll()
+    {
+        if (vsmScroll == null) return currentScrollPosition;
+        return vsmScroll.PositionAtMs(vsmFrozen ? vsmFrozenAtMs : currentMilliseconds);
+    }
+
+    private double VsmStartScroll(PlaytestRuntimeNote note)
+    {
+        if (vsmScroll == null) return note.StartScrollPosition;
+        return vsmStartByNote.TryGetValue(note, out var value) ? value : vsmScroll.PositionAtMs(note.StartMilliseconds);
+    }
+
+    private double VsmEndScroll(PlaytestRuntimeNote note)
+    {
+        if (vsmScroll == null) return note.EndScrollPosition;
+        return vsmEndByNote.TryGetValue(note, out var value) ? value : vsmScroll.PositionAtMs(note.EndMilliseconds);
+    }
+
+    private double VsmLaneMultiplier(int lane) => renderState?.LaneScrollMultiplier(lane) ?? 1;
+
+    private double VsmBeatJitterX()
+    {
+        if (renderState == null || session == null) return 0;
+        var beat = session.TimingMap.MillisecondsToBeat(currentMilliseconds).Value;
+        var index = (int)Math.Floor(beat);
+        var frac = beat - index;
+        return renderState.BeatJitter * ((index % 2 == 0) ? 1 : -1) * (1 - frac);
+    }
+
+    private void ApplyVsmVertical(ref double headY, ref double tailY)
+    {
+        if (renderState == null || session == null) return;
+        var beat = session.TimingMap.MillisecondsToBeat(currentMilliseconds).Value;
+        var wave = renderState.Wave * Math.Sin(beat * Math.PI);
+        headY += renderState.YOffset + wave;
+        tailY += renderState.YOffset + wave;
+    }
+
+    /// <summary>Approximate screen-space post effects of vivid/stasis shader gimmicks.</summary>
+    private void DrawVsmScreenEffects(DrawingContext context, VsmState state, Size size)
+    {
+        var rect = new Rect(size);
+        var flash = Math.Clamp(state.WhiteFlash, 0, 1);
+        if (flash > 0.01) context.FillRectangle(new SolidColorBrush(Color.FromArgb((byte)(flash * 220), 255, 255, 255)), rect);
+        var red = Math.Clamp(state.FxRed, 0, 1);
+        if (red > 0.01) context.FillRectangle(new SolidColorBrush(Color.FromArgb((byte)(red * 150), 255, 40, 40)), rect);
+        var gray = Math.Clamp(state.Gray, 0, 1);
+        if (gray > 0.01) context.FillRectangle(new SolidColorBrush(Color.FromArgb((byte)(gray * 150), 128, 128, 128)), rect);
+        var contrast = state.FxContrast;
+        if (contrast > 1.05) context.FillRectangle(new SolidColorBrush(Color.FromArgb((byte)Math.Min(90, (contrast - 1) * 70), 255, 255, 255)), rect);
+        else if (contrast < 0.95) context.FillRectangle(new SolidColorBrush(Color.FromArgb((byte)Math.Min(140, (1 - contrast) * 130), 0, 0, 0)), rect);
+        var vignette = Math.Clamp(state.Vignette, 0, 1);
+        if (vignette > 0.01)
+        {
+            var a = (byte)Math.Clamp(vignette * 190, 0, 255);
+            var dark = Color.FromArgb(a, 0, 0, 0);
+            var clear = Color.FromArgb(0, 0, 0, 0);
+            IBrush Vg(RelativePoint from, RelativePoint to) => new LinearGradientBrush
+            {
+                StartPoint = from,
+                EndPoint = to,
+                GradientStops = { new GradientStop(dark, 0), new GradientStop(clear, 1) }
+            };
+            var band = Math.Max(18, Math.Min(size.Width, size.Height) * 0.16);
+            context.FillRectangle(Vg(new RelativePoint(0, 0, RelativeUnit.Absolute), new RelativePoint(0, band, RelativeUnit.Absolute)), new Rect(0, 0, size.Width, band));
+            context.FillRectangle(Vg(new RelativePoint(0, size.Height, RelativeUnit.Absolute), new RelativePoint(0, size.Height - band, RelativeUnit.Absolute)), new Rect(0, size.Height - band, size.Width, band));
+            context.FillRectangle(Vg(new RelativePoint(0, 0, RelativeUnit.Absolute), new RelativePoint(band, 0, RelativeUnit.Absolute)), new Rect(0, 0, band, size.Height));
+            context.FillRectangle(Vg(new RelativePoint(size.Width, 0, RelativeUnit.Absolute), new RelativePoint(size.Width - band, 0, RelativeUnit.Absolute)), new Rect(size.Width - band, 0, band, size.Height));
+        }
+        var noise = Math.Clamp(state.Static + state.Glitch * 0.4 + state.FxFilm * 0.25, 0, 1);
+        if (noise > 0.01)
+        {
+            var random = new Random((int)Math.Floor(currentMilliseconds / 33));
+            var count = (int)(18 + 46 * noise);
+            for (var i = 0; i < count; i++)
+            {
+                var y = random.NextDouble() * size.Height;
+                var h = 1 + random.NextDouble() * 3;
+                var x = random.NextDouble() * size.Width * 0.4;
+                var w = size.Width * (0.2 + random.NextDouble() * 0.6);
+                var a = (byte)(noise * 70 * random.NextDouble());
+                context.FillRectangle(new SolidColorBrush(Color.FromArgb(a, 255, 255, 255)), new Rect(x, y, w, h));
+            }
+        }
+        var glitch = Math.Clamp(state.Glitch, 0, 1);
+        if (glitch > 0.01)
+        {
+            var random = new Random((int)Math.Floor(currentMilliseconds / 40) + 71);
+            for (var i = 0; i < 5; i++)
+            {
+                var y = random.NextDouble() * size.Height;
+                var h = 2 + random.NextDouble() * 10 * glitch;
+                var a = (byte)(80 * glitch);
+                context.FillRectangle(new SolidColorBrush(Color.FromArgb(a, 255, 60, 90)),
+                    new Rect((random.NextDouble() - 0.5) * 30 * glitch, y, size.Width, h));
+                context.FillRectangle(new SolidColorBrush(Color.FromArgb(a, 0, 220, 255)),
+                    new Rect((random.NextDouble() - 0.5) * -30 * glitch, y + h, size.Width, h));
+            }
+        }
     }
 
     private void DrawSlots(
@@ -316,8 +560,18 @@ public sealed class PlaytestSurface : Control
         var pixelsPerBeat =
             WindowsPlaytestScrollVelocityPolicy.PixelsPerScrollBeat(scrollSpeed, baseBpm);
         CollectVisible(height, visibleNotes);
+        var state = renderState;
         foreach (var note in visibleNotes)
-            DrawNote(context, note, origin, laneWidth, judgementY, pixelsPerBeat);
+        {
+            if (state is { HasDrawDistance: true } && state.DrawDistance > 0 && session != null)
+            {
+                var laneMult = state.LaneScrollMultiplier(note.Lane);
+                var headY = judgementY - (VsmStartScroll(note) - VsmNowScroll()) * pixelsPerBeat * laneMult + state.YOffset;
+                if (judgementY - headY > state.DrawDistance) continue;
+            }
+            using (context.PushOpacity(state != null ? Math.Clamp(state.NoteAlpha, 0, 1) : 1))
+                DrawNote(context, note, origin, laneWidth, judgementY, pixelsPerBeat);
+        }
     }
 
     /// <summary>
@@ -354,7 +608,7 @@ public sealed class PlaytestSurface : Control
         double maximumStart)
     {
         var head = note.StartScrollPosition;
-        var tail = note.Note.IsHold ? note.EndScrollPosition : head;
+        var tail = note.IsHold ? note.EndScrollPosition : head;
         return Math.Max(head, tail) >= minimumStart && Math.Min(head, tail) <= maximumStart;
     }
 
@@ -366,18 +620,30 @@ public sealed class PlaytestSurface : Control
         double judgementY,
         double pixelsPerBeat)
     {
-        if (runtime.Note.Lane < 0 || session == null || runtime.Note.Lane >= session.KeyCount) return;
+        if (runtime.Lane < 0 || session == null || runtime.Lane >= session.KeyCount) return;
+        if (session.Document.IsVivid4Ksp)
+        {
+            DrawVividPlaytestNote(context, runtime, origin, laneWidth, judgementY, pixelsPerBeat);
+            return;
+        }
         var width = laneWidth * noteWidth;
-        var x = origin + runtime.Note.Lane * laneWidth + (laneWidth - width) / 2;
+        var laneMult = VsmLaneMultiplier(runtime.Lane);
+        var x = origin + runtime.Lane * laneWidth + (laneWidth - width) / 2 + VsmBeatJitterX();
+        var nowScroll = VsmNowScroll();
         var naturalHeadY = judgementY -
-                           (runtime.StartScrollPosition - currentScrollPosition) * pixelsPerBeat;
-        var headY = runtime.Note.IsHold && runtime.HeadJudged ? judgementY : naturalHeadY;
+                           (VsmStartScroll(runtime) - nowScroll) * pixelsPerBeat * laneMult;
+        var headY = runtime.IsHold && runtime.HeadJudged ? judgementY : naturalHeadY;
         var tailY = judgementY -
-                    (runtime.EndScrollPosition - currentScrollPosition) * pixelsPerBeat;
+                    (VsmEndScroll(runtime) - nowScroll) * pixelsPerBeat * laneMult;
+        ApplyVsmVertical(ref headY, ref tailY);
+        using var noteRotation = renderState != null && Math.Abs(renderState.NoteRotation) > 0.01
+            ? context.PushTransform(Matrix.CreateRotation(renderState.NoteRotation * Math.PI / 180d,
+                new Point(x + width / 2, headY)))
+            : default;
         var fill = runtime.Grade == PlaytestHitGrade.Miss
             ? MissFillBrush
-            : runtime.Note.IsHold ? HoldHeadFillBrush : NoteFillBrush;
-        if (!runtime.Note.IsHold)
+            : runtime.IsHold ? HoldHeadFillBrush : NoteFillBrush;
+        if (!runtime.IsHold)
         {
             DrawHead(context, new Rect(x, headY - noteHeight / 2, width, noteHeight), fill, NotePen);
             return;
@@ -405,6 +671,218 @@ public sealed class PlaytestSurface : Control
                 new Rect(x, headY - noteHeight / 2, width, noteHeight),
                 fill,
                 HoldHeadPen);
+    }
+
+    private void DrawVividBackgrounds(DrawingContext context, double height, double origin, double width,
+        double judgementY, double pixelsPerBeat)
+    {
+        if (session == null) return;
+        foreach (var note in session.Document.Notes.Where(n => !n.IsDraft && n.VividBackground)
+                     .OrderBy(n => VividNoteStyle.FromNote(n).Opacity))
+        {
+            var nodes = note.BgNodes is { Count: >= 2 }
+                ? note.BgNodes.OrderBy(n => n.Beat).ToList()
+                : new List<VividBgNode>();
+            if (nodes.Count < 2) continue;
+            var color = VividNoteVisuals.BackgroundColor(note.VividColor);
+            var alpha = (byte)Math.Clamp(255 * Math.Clamp(note.VividOpacity, 5, 100) / 100.0, 0, 255);
+            var brush = new SolidColorBrush(Color.FromArgb(alpha, color.R, color.G, color.B));
+            double YAt(double beat)
+            {
+                var beatPosition = BeatPosition.FromDouble(beat);
+                var scroll = vsmScroll != null
+                    ? vsmScroll.PositionAtMs(session.TimingMap.BeatToMilliseconds(beatPosition))
+                    : session.ScrollPositionAt(beatPosition);
+                return judgementY - (scroll - VsmNowScroll()) * pixelsPerBeat + (renderState?.YOffset ?? 0);
+            }
+            for (var i = 0; i < nodes.Count - 1; i++)
+            {
+                var a = nodes[i];
+                var b = nodes[i + 1];
+                var ya = YAt(a.Beat);
+                var yb = YAt(b.Beat);
+                var al = origin + (a.X - a.Width / 2.0) * width;
+                var ar = origin + (a.X + a.Width / 2.0) * width;
+                var bl = origin + (b.X - b.Width / 2.0) * width;
+                var br = origin + (b.X + b.Width / 2.0) * width;
+                var geometry = new StreamGeometry();
+                using (var g = geometry.Open())
+                {
+                    g.BeginFigure(new Point(al, ya), true);
+                    g.LineTo(new Point(ar, ya));
+                    AddVividPlaytestCurve(g, new Point(ar, ya), new Point(br, yb), a.CurveAfter, width);
+                    g.LineTo(new Point(bl, yb));
+                    AddVividPlaytestCurve(g, new Point(bl, yb), new Point(al, ya), a.CurveAfter, width);
+                    g.EndFigure(true);
+                }
+                context.DrawGeometry(brush, null, geometry);
+            }
+        }
+    }
+
+    private static void AddVividPlaytestCurve(StreamGeometryContext ctx, Point from, Point to, int curve, double trackWidth)
+    {
+        if (curve <= 0)
+        {
+            ctx.LineTo(to);
+            return;
+        }
+        var bend = curve switch
+        {
+            1 => 0.35, 2 => -0.35, 3 => 0.65, 4 => -0.65, 5 => 0.45, 6 => -0.45, _ => 0.0
+        } * trackWidth;
+        var mid = new Point((from.X + to.X) / 2 + bend, (from.Y + to.Y) / 2);
+        ctx.QuadraticBezierTo(mid, to);
+    }
+
+    private void DrawVividPlaytestNote(DrawingContext context, PlaytestRuntimeNote runtime,
+        double origin, double laneWidth, double judgementY, double pixelsPerBeat)
+    {
+        if (session == null) return;
+        var style = VividNoteStyle.FromNote(runtime.Note);
+        if (style.Kind == 10) return;
+        var span = Math.Clamp(style.Width, 1, 4);
+        var laneLeft = origin + runtime.Lane * laneWidth;
+        var laneRight = origin + Math.Min(session.KeyCount, runtime.Lane + span) * laneWidth;
+        var width = (laneRight - laneLeft) * Math.Max(0.82, noteWidth);
+        var laneMult = VsmLaneMultiplier(runtime.Lane);
+        var x = laneLeft + (laneRight - laneLeft - width) / 2 + VsmBeatJitterX();
+        var nowScroll = VsmNowScroll();
+        var naturalHeadY = judgementY - (VsmStartScroll(runtime) - nowScroll) * pixelsPerBeat * laneMult;
+        var headY = runtime.IsHold && runtime.HeadJudged ? judgementY : naturalHeadY;
+        var tailY = judgementY - (VsmEndScroll(runtime) - nowScroll) * pixelsPerBeat * laneMult;
+        ApplyVsmVertical(ref headY, ref tailY);
+        var headRect = new Rect(x, headY - noteHeight / 2, width, noteHeight);
+        using var noteRotation = renderState != null && Math.Abs(renderState.NoteRotation) > 0.01
+            ? context.PushTransform(Matrix.CreateRotation(renderState.NoteRotation * Math.PI / 180d, headRect.Center))
+            : default;
+        var missed = runtime.Grade == PlaytestHitGrade.Miss;
+        var custom = VividNoteVisuals.ParseColor(style.Color);
+        Color fillColor;
+        Color borderColor = Color.Parse("#F1F1FF");
+        if (missed) fillColor = Color.Parse("#665A6063");
+        else if (style.Kind == 9)
+        {
+            var orange = custom ?? Color.Parse("#FF9A2E");
+            var glow = VividNoteVisuals.Lighten(orange, 0.25);
+            for (var layer = 3; layer >= 1; layer--)
+                context.DrawRectangle(new SolidColorBrush(Color.FromArgb((byte)(35 + (3 - layer) * 30), orange.R, orange.G, orange.B)),
+                    null, headRect.Inflate(layer * 4), 4, 4);
+            fillColor = glow;
+            borderColor = VividNoteVisuals.Lighten(orange, 0.6);
+        }
+        else if (style.Kind is 2 or 11)
+        {
+            if (style.Mine) fillColor = Color.Parse("#171010");
+            else if (style.Kind == 11)
+                fillColor = custom != null ? VividNoteVisuals.Lighten(custom.Value, 0.16)
+                    : VividNoteVisuals.BumperColor(2, Math.Clamp(runtime.Lane, 0, 2));
+            else fillColor = custom != null ? VividNoteVisuals.Lighten(custom.Value, 0.18)
+                    : VividNoteVisuals.HoldColor(runtime.Lane, 1);
+            borderColor = style.Mine ? Color.Parse("#FF1F2B") : Color.Parse("#F1F1FF");
+        }
+        else if (style.Mine)
+        {
+            fillColor = custom != null ? VividNoteVisuals.Lighten(custom.Value, 0.12) : Color.Parse("#080808");
+            borderColor = Color.Parse("#FF1F2B");
+        }
+        else if (style.Kind is 1 or 12)
+        {
+            fillColor = custom != null ? VividNoteVisuals.Lighten(custom.Value, 0.2)
+                : style.Kind == 12
+                    ? VividNoteVisuals.BumperColor(2, runtime.Lane < 2 ? 0 : 2)
+                    : VividNoteVisuals.BumperColor(2, Math.Clamp(runtime.Lane, 0, 2));
+            borderColor = Color.Parse("#EDEDFF");
+        }
+        else if (style.Kind == 13)
+        {
+            var direction = style.Direction switch
+            {
+                0 => Color.Parse("#6AA9FF"), 1 => Color.Parse("#FF7A88"),
+                2 => Color.Parse("#8FE3A8"), _ => Color.Parse("#C49CFF")
+            };
+            fillColor = custom != null ? VividNoteVisuals.Lighten(custom.Value, 0.2)
+                : style.FlickGlobalColor ? direction : Color.Parse("#F3F4F8");
+            borderColor = VividNoteVisuals.Darker(fillColor, 0.3);
+        }
+        else
+        {
+            fillColor = custom != null ? VividNoteVisuals.Lighten(custom.Value, 0.2)
+                : style.SideColor ? VividNoteVisuals.HoldColor(runtime.Lane, 1) : Color.Parse("#F3F4F8");
+            borderColor = VividNoteVisuals.Darker(fillColor, 0.3);
+        }
+        var fill = new SolidColorBrush(fillColor);
+        var pen = new Pen(new SolidColorBrush(borderColor), style.Mine || style.Kind == 9 ? 2.2 : 1.5);
+        if (runtime.IsHold)
+        {
+            var top = Math.Min(headY, tailY);
+            var bottom = Math.Max(headY, tailY);
+            var body = new Rect(x + width * 0.14, top, width * 0.72, Math.Max(1, bottom - top));
+            context.DrawRectangle(new SolidColorBrush(Color.FromArgb(200, fillColor.R, fillColor.G, fillColor.B)), pen, body, 2, 2);
+            if (style.Kind == 11 && !missed)
+            {
+                using (context.PushClip(body))
+                {
+                    var stripe = new Pen(new SolidColorBrush(Color.FromArgb(80, 255, 255, 255)), 1.5);
+                    for (var sx = body.Left - body.Height; sx < body.Right + body.Height; sx += 10)
+                        context.DrawLine(stripe, new Point(sx, body.Bottom), new Point(sx + body.Height, body.Top));
+                }
+            }
+            if (style.Strict)
+            {
+                context.DrawRectangle(null, new Pen(new SolidColorBrush(Color.Parse("#FFFFFF")), 1.6), body.Deflate(2.5), 2, 2);
+                context.DrawRectangle(null, new Pen(new SolidColorBrush(Color.Parse("#FFFFFF")), 1.6), headRect.Deflate(2.5), 2, 2);
+            }
+            if (!runtime.HeadJudged)
+            {
+                context.DrawRectangle(fill, pen, headRect, 3, 3);
+                if (style.Strict)
+                    context.DrawRectangle(null, new Pen(new SolidColorBrush(Color.Parse("#FFFFFF")), 1.6), headRect.Deflate(3), 2, 2);
+            }
+            return;
+        }
+        context.DrawRectangle(fill, pen, headRect, 3, 3);
+        if (style.Kind is 1 or 12 && !style.Mine && !missed)
+        {
+            using (context.PushClip(headRect))
+            {
+                var stripe = new Pen(new SolidColorBrush(Color.FromArgb(90, 255, 255, 255)), 1.5);
+                for (var sx = headRect.Left - headRect.Height; sx < headRect.Right + headRect.Height; sx += 10)
+                    context.DrawLine(stripe, new Point(sx, headRect.Bottom), new Point(sx + headRect.Height, headRect.Top));
+            }
+        }
+        if (style.Kind == 13)
+        {
+            var arrowColor = fillColor.R * 0.299 + fillColor.G * 0.587 + fillColor.B * 0.114 > 175
+                ? Color.Parse("#3D4654") : Colors.White;
+            var arrowPen = new Pen(new SolidColorBrush(arrowColor), 2);
+            var cx = headRect.Center.X;
+            var cy = headRect.Center.Y;
+            Point a, b, c;
+            switch (style.Direction)
+            {
+                case 0: a = new Point(cx + 3, cy - 5); b = new Point(cx - 4, cy); c = new Point(cx + 3, cy + 5); break;
+                case 1: a = new Point(cx - 3, cy - 5); b = new Point(cx + 4, cy); c = new Point(cx - 3, cy + 5); break;
+                case 2: a = new Point(cx - 5, cy + 3); b = new Point(cx, cy - 4); c = new Point(cx + 5, cy + 3); break;
+                default: a = new Point(cx - 5, cy - 3); b = new Point(cx, cy + 4); c = new Point(cx + 5, cy - 3); break;
+            }
+            context.DrawLine(arrowPen, a, b);
+            context.DrawLine(arrowPen, b, c);
+        }
+        if (style.Kind == 9 && style.ShowExLabel && noteWidth > 0)
+        {
+            var label = new FormattedText("EX", System.Globalization.CultureInfo.InvariantCulture,
+                FlowDirection.LeftToRight, new Typeface("Segoe UI", FontStyle.Normal, FontWeight.Bold),
+                Math.Max(8, noteHeight * 0.42), new SolidColorBrush(Color.Parse("#FFF9EC")));
+            context.DrawText(label, new Point(headRect.Center.X - label.Width / 2, headRect.Center.Y - label.Height / 2));
+        }
+        if (style.Strict)
+            context.DrawRectangle(null, new Pen(new SolidColorBrush(Color.Parse("#FFFFFF")), 1.6), headRect.Deflate(3), 2, 2);
+        if (style.Kind is 2 or 11 && runtime.HeadJudged && runtime.IsHold)
+        {
+            // Held head stays visible at the judgement line.
+            context.DrawRectangle(fill, pen, new Rect(x, judgementY - noteHeight / 2, width, noteHeight), 3, 3);
+        }
     }
 
     private void DrawHead(DrawingContext context, Rect rect, IBrush fill, Pen pen)

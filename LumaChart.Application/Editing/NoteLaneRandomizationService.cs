@@ -53,7 +53,7 @@ public static class NoteLaneRandomizationService
         var official = selected
             .Where(note => !note.IsDraft)
             .ToArray();
-        var keyCount = Math.Clamp(session.Document.KeyCount, 1, 18);
+        var keyCount = Math.Clamp(session.Document.KeyCount, 1, 20);
         var rowCount = official.Select(note => note.Beat).Distinct().Count();
         if (official.Length == 0 || keyCount == 1)
             return new NoteLaneRandomizationResult(0, official.Length, rowCount, mode);

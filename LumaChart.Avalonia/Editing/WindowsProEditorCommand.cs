@@ -2,6 +2,8 @@ using LumaChart.Application.Editing;
 using LumaChart.Avalonia.Infrastructure;
 using LumaChart.Avalonia.Rendering;
 using LumaChart.Core.Models;
+using LumaChart.Core.Vivid;
+using LumaChart.RmFree.Core;
 
 namespace LumaChart.Avalonia.Editing;
 
@@ -19,8 +21,41 @@ public static class WindowsProEditorCommand
         BeatPosition beat,
         ProEditorColumnRange allowedColumns,
         BasicBeatPlacementPolicy placementPolicy,
-        int group = 0) =>
-        Place(session, workspaceColumn, beat, null, allowedColumns, placementPolicy, group);
+        int group = 0,
+        VividNoteStyle vividStyle = default) =>
+        Place(session, workspaceColumn, beat, null, allowedColumns, placementPolicy, group, RmNoteKind.Tap, vividStyle: vividStyle);
+
+    public static Guid? PlaceRmFlick(
+        EditorSession session,
+        int workspaceColumn,
+        BeatPosition beat,
+        bool right,
+        ProEditorColumnRange allowedColumns,
+        BasicBeatPlacementPolicy placementPolicy,
+        int flickUnits = 1,
+        int group = 0)
+    {
+        if (session.Document.IsRmFree != true)
+            throw new InvalidOperationException("只有 RM Free 模式谱面可以放置 RM Flick。");
+        var keyCount = session.Document.KeyCount;
+        if (!ProEditorWorkspaceGeometry.IsOfficialColumn(workspaceColumn, keyCount))
+            throw new InvalidOperationException("Flick 只能放在 RM 主轨道上；该位置位于草稿轨。");
+        var maxUnits = RmFreeRules.MaxFlickUnitsAt(keyCount, workspaceColumn, right);
+        if (maxUnits < 1 || flickUnits > maxUnits)
+            throw new InvalidOperationException(AvaloniaLocalizationCatalog.Format(
+                "Flick 方向超出轨道边界：轨道 {0} 向{1}最多允许 {2} 格。",
+                workspaceColumn + 1, right ? "右" : "左", maxUnits));
+        return Place(
+            session,
+            workspaceColumn,
+            beat,
+            null,
+            allowedColumns,
+            placementPolicy,
+            group,
+            right ? RmNoteKind.FlickRight : RmNoteKind.FlickLeft,
+            flickUnits);
+    }
 
     public static Guid? PlaceHold(
         EditorSession session,
@@ -29,7 +64,8 @@ public static class WindowsProEditorCommand
         BeatPosition secondBeat,
         ProEditorColumnRange allowedColumns,
         BasicBeatPlacementPolicy placementPolicy,
-        int group = 0)
+        int group = 0,
+        VividNoteStyle vividStyle = default)
     {
         ArgumentNullException.ThrowIfNull(session);
         var start = ResolveBeat(session, firstBeat, placementPolicy);
@@ -46,7 +82,9 @@ public static class WindowsProEditorCommand
             end,
             allowedColumns,
             BasicBeatPlacementPolicy.PreserveAuthoredBeat,
-            group);
+            group,
+            RmNoteKind.Slide,
+            vividStyle: vividStyle);
     }
 
     public static int MoveSelection(
@@ -103,6 +141,40 @@ public static class WindowsProEditorCommand
                 note.Beat = BasicChartEditingService.ApplyRelativeMove(note.Beat, beatMove);
                 if (note.EndBeat.HasValue)
                     note.EndBeat = BasicChartEditingService.ApplyRelativeMove(note.EndBeat.Value, beatMove);
+                if (note.BgNodes is { Count: > 0 } bgNodes)
+                {
+                    foreach (var node in bgNodes)
+                    {
+                        if (!double.IsFinite(node.Beat)) continue;
+                        node.Beat = BasicChartEditingService.ApplyRelativeMove(
+                            BeatPosition.FromDouble(node.Beat), beatMove).Value;
+                        if (columnDelta != 0 && !note.BgFreeBounds)
+                        {
+                            node.X += columnDelta / 4.0;
+                            node.X = Math.Clamp(node.X, node.Width / 2, 1 - node.Width / 2);
+                        }
+                    }
+                    note.BgStartX = bgNodes.OrderBy(n => n.Beat).First().X;
+                    note.BgEndX = bgNodes.OrderBy(n => n.Beat).Last().X;
+                }
+                if (note.IsRmNote)
+                {
+                    var keyCount = document.KeyCount;
+                    var newX = RmFreeRules.XForLane(keyCount, Math.Clamp(destinationColumn, 0, Math.Max(0, keyCount - 1)));
+                    var deltaX = newX - note.EffectiveRmX(keyCount);
+                    note.RmX = newX;
+                    if (note.RmSlidePoints is { Count: > 0 })
+                    {
+                        foreach (var point in note.RmSlidePoints)
+                        {
+                            var movedBeat = RmBeatBridge.ToBeatPosition(point.Beat);
+                            movedBeat = BasicChartEditingService.ApplyRelativeMove(movedBeat, beatMove);
+                            point.Beat = RmBeatBridge.ToRmBeat(movedBeat);
+                            point.X = Math.Clamp(point.X + deltaX, RmFreeRules.MinX, RmFreeRules.MaxX);
+                        }
+                        note.RmSlidePoints.Sort((left, right) => left.Beat.Ticks.CompareTo(right.Beat.Ticks));
+                    }
+                }
             }
         });
         return session.ChangeSerial == serial ? 0 : selected.Length;
@@ -115,7 +187,10 @@ public static class WindowsProEditorCommand
         BeatPosition? endBeat,
         ProEditorColumnRange allowedColumns,
         BasicBeatPlacementPolicy placementPolicy,
-        int group)
+        int group,
+        RmNoteKind? requestedRmKind = null,
+        int rmFlickUnits = 1,
+        VividNoteStyle vividStyle = default)
     {
         ArgumentNullException.ThrowIfNull(session);
         EnsureEditable(session, "放置");
@@ -128,12 +203,42 @@ public static class WindowsProEditorCommand
         BeatPosition? end = endBeat.HasValue
             ? ResolveBeat(session, endBeat.Value, placementPolicy)
             : null;
+        VividNoteStyle? vividResolved = null;
+        if (session.Document.IsVivid4Ksp)
+        {
+            var style = vividStyle.Width <= 0 ? VividNoteStyle.Default : vividStyle.Normalized();
+            if (end.HasValue)
+            {
+                // Long tool / drag: keep palette style for hold-like kinds;
+                // single/flick/bumper brushes dragged with Long become a hold.
+                if (style.Kind is not (2 or 10 or 11))
+                    style = new VividNoteStyle(1, false, false, true);
+            }
+            else if (style.Kind is 2 or 10 or 11)
+            {
+                end = BasicChartEditingService.ApplyRelativeMove(
+                    start,
+                    new RelativeBeatMove(1, Math.Clamp(session.SnapDivision, 1, 1920)));
+            }
+            if (workspaceColumn >= 0 && workspaceColumn < session.Document.KeyCount)
+                workspaceColumn = Math.Clamp(workspaceColumn, 0, 4 - style.Width);
+            vividResolved = style;
+        }
         if (start.CompareTo(BeatPosition.Zero) < 0) return null;
         if (end.HasValue && end.Value.CompareTo(start) <= 0)
             throw new ArgumentException("LN End Beat 必须晚于 Beat。", nameof(endBeat));
-        if (session.Document.Notes.Any(note =>
+        var duplicateAtPlacement = session.Document.IsVivid4Ksp && vividResolved is { } vividPlace
+            ? session.Document.Notes.Any(note =>
+                !note.IsDraft && !note.VividBackground &&
                 ProEditorWorkspaceGeometry.GetColumn(note) == workspaceColumn &&
-                Math.Abs(note.Beat.Value - start.Value) <= BeatEpsilon))
+                note.Beat == start &&
+                Nullable.Equals(note.EndBeat, end) &&
+                Math.Clamp(note.VividWidth <= 0 ? 1 : note.VividWidth, 1, 4) == vividPlace.Width &&
+                vividPlace.Kind != 10)
+            : session.Document.Notes.Any(note =>
+                ProEditorWorkspaceGeometry.GetColumn(note) == workspaceColumn &&
+                Math.Abs(note.Beat.Value - start.Value) <= BeatEpsilon);
+        if (duplicateAtPlacement)
             return null;
         if (!session.AllowOwnerProtectedEdits &&
             session.IntersectsOwnerProtectedRegion(start, end ?? start))
@@ -150,6 +255,61 @@ public static class WindowsProEditorCommand
                 Group = group
             };
             ProEditorWorkspaceGeometry.ApplyColumn(note, workspaceColumn, document.KeyCount);
+            if (document.IsRmFree && requestedRmKind.HasValue)
+            {
+                var keyCount = document.KeyCount;
+                var x = RmFreeRules.XForLane(keyCount, Math.Clamp(note.Lane, 0, Math.Max(0, keyCount - 1)));
+                note.RmX = x;
+                note.RmKind = requestedRmKind.Value;
+                note.RmFlickUnits = Math.Clamp(rmFlickUnits, 1, 9);
+                if (requestedRmKind.Value == RmNoteKind.Slide)
+                {
+                    note.RmSlidePoints = [];
+                    if (note.EndBeat.HasValue && note.EndBeat.Value.CompareTo(note.Beat) > 0)
+                    {
+                        note.RmSlidePoints.Add(new RmSlidePoint
+                        {
+                            Beat = RmBeatBridge.ToRmBeat(note.EndBeat.Value),
+                            X = x
+                        });
+                    }
+                    else
+                    {
+                        note.RmKind = RmNoteKind.Slide;
+                        note.EndBeat = null;
+                    }
+                }
+            }
+            if (document.IsVivid4Ksp)
+            {
+                var style = vividResolved ?? VividNoteStyle.Default;
+                note.VividType = style.Kind;
+                note.VividWidth = style.Width;
+                note.VividStrict = style.Strict;
+                note.VividMine = style.Mine;
+                note.VividColor = style.Color;
+                note.VividSideColor = style.SideColor;
+                note.VividPlaySound = style.PlaySound;
+                note.VividOpacity = style.Opacity;
+                note.VividDirection = style.Direction;
+                note.VividAngle = style.Angle;
+                note.VividCurve = style.Curve;
+                note.VividFlickGlobalColor = style.FlickGlobalColor;
+                note.VividShowExLabel = style.ShowExLabel;
+                note.VividAngle = 0;
+                note.VividCurve = 0;
+                if (style.Kind == 10)
+                {
+                    var fallbackCenter = (note.Lane + style.Width / 2.0) / 4.0;
+                    note.BgStartX = fallbackCenter;
+                    note.BgEndX = fallbackCenter;
+                    note.BgStartWidth = style.Width / 4.0;
+                    note.BgEndWidth = style.Width / 4.0;
+                    note.BgCurveBefore = style.BgBeforeCurve;
+                    note.BgCurveAfter = style.BgAfterCurve;
+                    note.BgFreeBounds = style.BgFreeBounds;
+                }
+            }
             document.Notes.Add(note);
         });
         if (!session.Document.Notes.Any(note => note.Id == id)) return null;

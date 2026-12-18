@@ -4,7 +4,9 @@ using System.Text.Encodings.Web;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization.Metadata;
 using LumaChart.Core.Models;
+using LumaChart.Core.Vivid;
 using LumaChart.Core.Timing;
+using LumaChart.RmFree.Core;
 
 namespace LumaChart.Core.IO;
 
@@ -54,15 +56,18 @@ public static class MalodyMcSerializer
         var root = JsonNode.Parse(json)?.AsObject() ?? throw new InvalidDataException("Invalid .mc JSON.");
         var meta = root["meta"] as JsonObject ?? [];
         var mode = ReadInt(meta, "mode", 0);
-        if (mode != 0)
+        var isRmFree = mode == 7;
+        if (!isRmFree && mode != 0)
             throw new NotSupportedException(
-                LocalizationCatalog.Format("该 Malody 谱面是 mode {0}，不是下落式 Key 模式。LumaChart 只支持固定轨道键音谱面。", mode));
+                LocalizationCatalog.Format("该 Malody 谱面是 mode {0}，不是下落式 Key 模式或 RM Free 模式。", mode));
         var song = meta["song"] as JsonObject ?? [];
         var modeExt = meta["mode_ext"] as JsonObject ?? [];
         var document = new ChartDocument
         {
             FilePath = path,
-            KeyCount = Math.Clamp(ReadInt(modeExt, "column", 4), 1, 18),
+            IsRmFree = isRmFree,
+            RmBarBegin = ReadInt(modeExt, "bar_begin", 0),
+            KeyCount = Math.Clamp(ReadInt(modeExt, "column", 4), 1, 20),
             Metadata = new ChartMetadata
             {
                 Title = ReadString(song, "title", "Untitled"),
@@ -87,7 +92,13 @@ public static class MalodyMcSerializer
         };
 
         foreach (var pair in root)
-            if (pair.Key is not ("meta" or "time" or "effect" or "note" or "noteref" or "_luma_draft_notes")) document.UnknownRoot[pair.Key] = pair.Value?.DeepClone();
+            if (pair.Key is not ("meta" or "time" or "effect" or "note" or "noteref" or "_luma_draft_notes" or "_luma_vivid")) document.UnknownRoot[pair.Key] = pair.Value?.DeepClone();
+        if (root["_luma_vivid"] is JsonObject vividPayload)
+        {
+            document.IsVivid4Ksp = true;
+            document.KeyCount = 4;
+            document.Vivid = VividChartData.FromJson(vividPayload);
+        }
 
         if (root["time"] is JsonArray times)
         {
@@ -102,7 +113,10 @@ public static class MalodyMcSerializer
                 {
                     Beat = timingBeat,
                     Bpm = ReadDouble(item, "bpm", 120),
-                    Delay = ReadDouble(item, "delay", 0),
+                    // RM Free .mc files store delay in seconds, while LumaChart's
+                    // internal TimingMap works in milliseconds. Key-mode files keep
+                    // their historical millisecond delay untouched.
+                    Delay = ReadDouble(item, "delay", 0) * (isRmFree ? 1000d : 1d),
                     UnknownData = OptionalUnknown(item, "beat", "bpm", "delay")
                 });
             }
@@ -156,7 +170,11 @@ public static class MalodyMcSerializer
             }
         }
 
-        if (root["note"] is JsonArray notes)
+        if (isRmFree && root["note"] is JsonArray rmFreeNotes)
+        {
+            ParseRmFreeNotes(rmFreeNotes, document, ref skipped);
+        }
+        else if (root["note"] is JsonArray notes)
         {
             var playableColumns = notes.OfType<JsonObject>()
                 .Where(item =>
@@ -250,6 +268,151 @@ public static class MalodyMcSerializer
         return document;
     }
 
+    /// <summary>
+    /// Imports a MalodyV Slide Free RM (mode 7) note list into the native
+    /// ChartDocument. RM taps/flicks/slides stay ordinary ChartNotes with
+    /// RmKind/RmX/RmSlidePoints attached, so the normal timeline, selection,
+    /// move, undo and save paths keep working on them.
+    /// </summary>
+    private static void ParseRmFreeNotes(JsonArray notes, ChartDocument document, ref int skipped)
+    {
+        var items = notes.OfType<JsonObject>().ToList();
+        var keyVotes = new int[7];
+        var playableCount = 0;
+        foreach (var item in items)
+        {
+            var type = ReadInt(item, "type", 0);
+            if (type == 1 && item["sound"] is JsonValue) continue;
+            if (type is not (0 or 5 or 7 or 2048))
+                throw new NotSupportedException(
+                    LocalizationCatalog.Format("该 mode 7 谱面不是 Free 模式 RM（发现 note type {0}）。请使用 MalodyV RM Free 谱面，或先在 LumaChart 中以普通 Key 谱面打开再转换为 RM。", type));
+            if (!TryReadInteger(item["x"], -1, out var x) || x < 0 ||
+                !TryReadInteger(item["w"], -1, out var width) || width < 0)
+                throw new NotSupportedException("该 mode 7 谱面不是 Free 模式 RM：音符缺少 x / w 字段。");
+            var widthKeyCount = RmFreeRules.KeyCountFromWidth(width);
+            if (widthKeyCount == 0)
+                throw new NotSupportedException(
+                    LocalizationCatalog.Format("该 mode 7 谱面不是 Free 模式 RM：width={0} 不在 4K/5K/6K 的 RM 宽度码范围内。", width));
+            keyVotes[widthKeyCount]++;
+            playableCount++;
+        }
+
+        if (playableCount == 0)
+        {
+            document.KeyCount = 4;
+        }
+        else
+        {
+            document.KeyCount = Enumerable.Range(4, 3)
+                .OrderByDescending(keyCount => keyVotes[keyCount])
+                .ThenBy(keyCount => keyCount)
+                .First();
+        }
+        var keyCountNow = document.KeyCount;
+        JsonObject? backgroundMusic = null;
+
+        foreach (var item in items)
+        {
+            var type = ReadInt(item, "type", 0);
+            var isBackgroundMusic = type == 1 && item["sound"] is JsonValue;
+            if (isBackgroundMusic)
+            {
+                var preserved = item.DeepClone().AsObject();
+                document.UnknownNotes.Add(preserved);
+                backgroundMusic ??= preserved;
+                continue;
+            }
+
+            if (!TryReadBeat(item["beat"], out var beat))
+            {
+                document.UnknownNotes.Add(item.DeepClone().AsObject());
+                skipped++;
+                continue;
+            }
+
+            try
+            {
+                var x = Math.Clamp(ReadInt(item, "x", 0), RmFreeRules.MinX, RmFreeRules.MaxX);
+                var width = ReadInt(item, "w", RmFreeRules.TapWidth(keyCountNow));
+                var dir = ReadInt(item, "dir", 0);
+                var seg = item["seg"] as JsonArray;
+                var headBeat = RmBeatBridge.ToRmBeat(beat);
+                var note = new ChartNote
+                {
+                    Beat = beat,
+                    Lane = RmFreeRules.LaneAtX(keyCountNow, x),
+                    RmX = x,
+                    Sound = item["sound"] is JsonValue soundValue && soundValue.TryGetValue<string>(out var soundText)
+                        ? ChartResourceReference.SanitizeImported(soundText)
+                        : null
+                };
+
+                if (seg is { Count: > 0 } || type is 7 or 2048)
+                {
+                    note.RmKind = RmNoteKind.Slide;
+                    var points = new List<RmSlidePoint>();
+                    if (seg != null)
+                    {
+                        foreach (var segmentNode in seg.OfType<JsonObject>())
+                        {
+                            RmBeat relativeBeat;
+                            if (segmentNode["beat"] is null) relativeBeat = RmBeat.Zero;
+                            else if (!TryReadBeat(segmentNode["beat"], out var relativePosition))
+                                throw new FormatException("Slide seg beat is invalid.");
+                            else relativeBeat = RmBeatBridge.ToRmBeat(relativePosition);
+                            var dx = ReadInt(segmentNode, "x", 0);
+                            points.Add(new RmSlidePoint
+                            {
+                                Beat = headBeat + relativeBeat,
+                                X = Math.Clamp(x + dx, RmFreeRules.MinX, RmFreeRules.MaxX)
+                            });
+                        }
+                    }
+                    note.RmSlidePoints = points
+                        .Select((point, index) => (point, index))
+                        .OrderBy(entry => entry.point.Beat.Ticks)
+                        .ThenBy(entry => entry.index)
+                        .Select(entry => entry.point)
+                        .ToList();
+                    if (note.RmSlidePoints.Count > 0 && note.RmSlidePoints[^1].Beat > headBeat)
+                        note.EndBeat = RmBeatBridge.ToBeatPosition(note.RmSlidePoints[^1].Beat);
+                }
+                else if (dir is 2 or 8 || type == 5)
+                {
+                    note.RmKind = dir == 8 ? RmNoteKind.FlickLeft : RmNoteKind.FlickRight;
+                    note.RmFlickUnits = RmFreeRules.FlickUnitsFromWidth(keyCountNow, width);
+                }
+                else
+                {
+                    note.RmKind = RmNoteKind.Tap;
+                }
+
+                // LumaChart per-polyline Key-sound switches (default on when
+                // absent, so ordinary Malody RM files keep their normal sound).
+                note.RmKeysoundHead = ReadInt(item, "ksh", 1) != 0;
+                note.RmKeysoundMiddle = ReadInt(item, "ksm", 1) != 0;
+                note.RmKeysoundTail = ReadInt(item, "kst", 1) != 0;
+                note.UnknownData = OptionalUnknown(
+                    item, "beat", "x", "w", "dir", "seg", "type", "column", "endbeat", "sound", "vol", "group", "offset",
+                    "ksh", "ksm", "kst");
+                document.Notes.Add(note);
+            }
+            catch (FormatException)
+            {
+                document.UnknownNotes.Add(item.DeepClone().AsObject());
+                skipped++;
+            }
+            catch (OverflowException)
+            {
+                document.UnknownNotes.Add(item.DeepClone().AsObject());
+                skipped++;
+            }
+        }
+
+        if (backgroundMusic != null && string.IsNullOrWhiteSpace(document.Metadata.AudioFile))
+            document.Metadata.AudioFile = ChartResourceReference.SanitizeImported(ReadString(backgroundMusic, "sound", ""));
+    }
+
     private static bool TryReadNote(JsonObject item, out ChartNote note)
     {
         note = new ChartNote();
@@ -271,9 +434,48 @@ public static class MalodyMcSerializer
             Sound = sound.Length > 0 ? sound : null,
             Volume = ReadInt(item, "vol", 100),
             Group = Math.Clamp(ReadInt(item, "group", 0), 0, ushort.MaxValue),
+            VividType = item["luma_vivid_type"] is JsonValue vividValue && vividValue.TryGetValue<int>(out var vividType)
+                ? vividType
+                : null,
+            VividWidth = item["luma_vivid_width"] is JsonValue vividWidthValue && vividWidthValue.TryGetValue<int>(out var vividWidth)
+                ? vividWidth
+                : 0,
+            VividStrict = item["luma_vivid_strict"] is JsonValue vividStrictValue && vividStrictValue.TryGetValue<bool>(out var vividStrict) && vividStrict,
+            VividMine = item["luma_vivid_mine"] is JsonValue vividMineValue && vividMineValue.TryGetValue<bool>(out var vividMine) && vividMine,
+            VividColor = item["luma_vivid_color"] is JsonValue vividColorValue && vividColorValue.TryGetValue<string>(out var vividColor)
+                ? vividColor
+                : null,
+            VividSideColor = item["luma_vivid_side"] is JsonValue vividSideValue && vividSideValue.TryGetValue<bool>(out var vividSide) && vividSide,
+            VividPlaySound = !(item["luma_vivid_sound"] is JsonValue vividSoundValue && vividSoundValue.TryGetValue<bool>(out var vividSound) && !vividSound),
+            VividOpacity = item["luma_vivid_opacity"] is JsonValue vividOpacityValue && vividOpacityValue.TryGetValue<int>(out var vividOpacity)
+                ? vividOpacity
+                : 50,
+            VividDirection = item["luma_vivid_dir"] is JsonValue vividDirValue && vividDirValue.TryGetValue<int>(out var vividDir)
+                ? vividDir
+                : 0,
+            VividAngle = item["luma_vivid_angle"] is JsonValue vividAngleValue && vividAngleValue.TryGetValue<double>(out var vividAngle) && double.IsFinite(vividAngle) ? vividAngle : 0,
+            VividCurve = item["luma_vivid_curve"] is JsonValue vividCurveValue && vividCurveValue.TryGetValue<double>(out var vividCurve) && double.IsFinite(vividCurve) ? vividCurve : 0,
+            VividFlickGlobalColor = item["luma_vivid_flickglobal"] is JsonValue vividFlickGlobal && vividFlickGlobal.TryGetValue<bool>(out var vividFlickGlobalValue) && vividFlickGlobalValue,
+            VividShowExLabel = !(item["luma_vivid_exlabel"] is JsonValue vividExLabel && vividExLabel.TryGetValue<bool>(out var vividExLabelValue) && !vividExLabelValue),
+            BgStartX = item["luma_bg_sx"] is JsonValue bgSx && bgSx.TryGetValue<double>(out var bgSxValue) ? bgSxValue : double.NaN,
+            BgEndX = item["luma_bg_ex"] is JsonValue bgEx && bgEx.TryGetValue<double>(out var bgExValue) ? bgExValue : double.NaN,
+            BgStartWidth = item["luma_bg_sw"] is JsonValue bgSw && bgSw.TryGetValue<double>(out var bgSwValue) ? bgSwValue : double.NaN,
+            BgEndWidth = item["luma_bg_ew"] is JsonValue bgEw && bgEw.TryGetValue<double>(out var bgEwValue) ? bgEwValue : double.NaN,
+            BgCurveBefore = item["luma_bg_before"] is JsonValue bgBefore && bgBefore.TryGetValue<int>(out var bgBeforeValue) ? bgBeforeValue : 0,
+            BgCurveAfter = item["luma_bg_after"] is JsonValue bgAfter && bgAfter.TryGetValue<int>(out var bgAfterValue) ? bgAfterValue : 0,
+            BgFreeBounds = item["luma_bg_free"] is JsonValue bgFree && bgFree.TryGetValue<bool>(out var bgFreeValue) && bgFreeValue,
+            BgNodes = item["luma_bg_nodes"] is JsonArray bgNodesArray
+                ? bgNodesArray.OfType<JsonArray>().Select(pair => new VividBgNode
+                {
+                    Beat = pair.Count > 0 && pair[0] is JsonValue b && b.TryGetValue<double>(out var beatValue) ? beatValue : double.NaN,
+                    X = pair.Count > 1 && pair[1] is JsonValue xv && xv.TryGetValue<double>(out var x) ? x : 0.5,
+                    Width = pair.Count > 2 && pair[2] is JsonValue wv && wv.TryGetValue<double>(out var w) ? w : 0.25,
+                    CurveAfter = pair.Count > 3 && pair[3] is JsonValue cv && cv.TryGetValue<int>(out var curve) ? curve : 0
+                }).Where(node => double.IsFinite(node.Beat)).ToList()
+                : null,
             UnknownData = hasTextSound
-                ? OptionalUnknown(item, "beat", "column", "endbeat", "sound", "vol", "group")
-                : OptionalUnknown(item, "beat", "column", "endbeat", "vol", "group")
+                ? OptionalUnknown(item, "beat", "column", "endbeat", "sound", "vol", "group", "luma_vivid_type", "luma_vivid_width", "luma_vivid_strict", "luma_vivid_mine", "luma_vivid_color", "luma_vivid_side", "luma_vivid_sound", "luma_vivid_opacity", "luma_vivid_dir", "luma_vivid_angle", "luma_vivid_curve", "luma_vivid_flickglobal", "luma_vivid_exlabel", "luma_bg_sx", "luma_bg_ex", "luma_bg_sw", "luma_bg_ew", "luma_bg_before", "luma_bg_after", "luma_bg_free", "luma_bg_nodes")
+                : OptionalUnknown(item, "beat", "column", "endbeat", "vol", "group", "luma_vivid_type", "luma_vivid_width", "luma_vivid_strict", "luma_vivid_mine", "luma_vivid_color", "luma_vivid_side", "luma_vivid_sound", "luma_vivid_opacity", "luma_vivid_dir", "luma_vivid_angle", "luma_vivid_curve", "luma_vivid_flickglobal", "luma_vivid_exlabel", "luma_bg_sx", "luma_bg_ex", "luma_bg_sw", "luma_bg_ew", "luma_bg_before", "luma_bg_after", "luma_bg_free", "luma_bg_nodes")
         };
         return true;
     }
@@ -287,6 +489,7 @@ public static class MalodyMcSerializer
 
     public static string Serialize(ChartDocument document)
     {
+        if (document.IsRmFree) return SerializeRmFree(document);
         var unknownRoot = document.UnknownRoot.DeepClone().AsObject();
         var extra = unknownRoot.TryGetPropertyValue("extra", out var preservedExtra)
             ? preservedExtra?.DeepClone()
@@ -354,6 +557,42 @@ public static class MalodyMcSerializer
             if (!string.IsNullOrWhiteSpace(note.Sound)) obj["sound"] = note.Sound;
             if (note.Volume != 100) obj["vol"] = note.Volume;
             if (note.Group != 0) obj["group"] = note.Group;
+            if (document.IsVivid4Ksp && note.VividType.HasValue) obj["luma_vivid_type"] = note.VividType.Value;
+            if (document.IsVivid4Ksp && note.VividWidth > 0) obj["luma_vivid_width"] = note.VividWidth;
+            if (document.IsVivid4Ksp && note.VividStrict) obj["luma_vivid_strict"] = true;
+            if (document.IsVivid4Ksp && note.VividMine) obj["luma_vivid_mine"] = true;
+            if (document.IsVivid4Ksp && !string.IsNullOrWhiteSpace(note.VividColor)) obj["luma_vivid_color"] = note.VividColor;
+            if (document.IsVivid4Ksp && note.VividSideColor) obj["luma_vivid_side"] = true;
+            if (document.IsVivid4Ksp && !note.VividPlaySound) obj["luma_vivid_sound"] = false;
+            if (document.IsVivid4Ksp && note.VividOpacity != 50) obj["luma_vivid_opacity"] = note.VividOpacity;
+            if (document.IsVivid4Ksp && note.VividDirection != 0) obj["luma_vivid_dir"] = note.VividDirection;
+            if (document.IsVivid4Ksp && Math.Abs(note.VividAngle) > 1e-9) obj["luma_vivid_angle"] = note.VividAngle;
+            if (document.IsVivid4Ksp && Math.Abs(note.VividCurve) > 1e-9) obj["luma_vivid_curve"] = note.VividCurve;
+            if (document.IsVivid4Ksp && note.VividFlickGlobalColor) obj["luma_vivid_flickglobal"] = true;
+            if (document.IsVivid4Ksp && !note.VividShowExLabel) obj["luma_vivid_exlabel"] = false;
+            if (document.IsVivid4Ksp && note.VividBackground)
+            {
+                if (double.IsFinite(note.BgStartX)) obj["luma_bg_sx"] = note.BgStartX;
+                if (double.IsFinite(note.BgEndX)) obj["luma_bg_ex"] = note.BgEndX;
+                if (double.IsFinite(note.BgStartWidth)) obj["luma_bg_sw"] = note.BgStartWidth;
+                if (double.IsFinite(note.BgEndWidth)) obj["luma_bg_ew"] = note.BgEndWidth;
+                if (note.BgCurveBefore != 0) obj["luma_bg_before"] = note.BgCurveBefore;
+                if (note.BgCurveAfter != 0) obj["luma_bg_after"] = note.BgCurveAfter;
+                if (note.BgFreeBounds) obj["luma_bg_free"] = true;
+                if (note.BgNodes is { Count: >= 2 })
+                {
+                    var nodesArray = new JsonArray();
+                    foreach (var node in note.BgNodes.OrderBy(n => n.Beat))
+                    {
+                        nodesArray.Add(new JsonArray(
+                            JsonValue.Create(node.Beat),
+                            JsonValue.Create(node.X),
+                            JsonValue.Create(node.Width),
+                            JsonValue.Create(node.CurveAfter)));
+                    }
+                    obj["luma_bg_nodes"] = nodesArray;
+                }
+            }
             return (JsonNode)obj;
         }).ToList();
         var preservedNotes = document.UnknownNotes.Select(note => note.DeepClone().AsObject()).ToList();
@@ -383,10 +622,185 @@ public static class MalodyMcSerializer
         root.Remove("_luma_draft_notes");
         if (draftNodes.Length > 0) root["noteref"] = new JsonArray(draftNodes); else root.Remove("noteref");
         foreach (var pair in unknownRoot)
+        {
+            if (pair.Key == "_luma_vivid") continue;
+            root[pair.Key] = pair.Value?.DeepClone();
+        }
+        if (document.IsVivid4Ksp && document.Vivid != null)
+            root["_luma_vivid"] = document.Vivid.ToJson();
+        root["extra"] = extra;
+        return root.ToJsonString(Options);
+    }
+
+    /// <summary>
+    /// Serializes a native ChartDocument as MalodyV Slide Free RM (mode 7).
+    /// Taps/flicks carry x + w (+ dir for flicks); slides carry one note with
+    /// seg[{beat, x}] where beat is relative to the head and x is relative to
+    /// the head x. No key-mode column/endbeat fields are emitted.
+    /// </summary>
+    private static string SerializeRmFree(ChartDocument document)
+    {
+        if (document.KeyCount is not (4 or 5 or 6))
+            throw new NotSupportedException(
+                LocalizationCatalog.Format("RM Free 导出仅支持 4K / 5K / 6K；当前谱面是 {0}K。", document.KeyCount));
+
+        var unknownRoot = document.UnknownRoot.DeepClone().AsObject();
+        var extra = unknownRoot.TryGetPropertyValue("extra", out var preservedExtra)
+            ? preservedExtra?.DeepClone()
+            : null;
+        unknownRoot.Remove("extra");
+        var root = new JsonObject();
+
+        var modeExt = document.UnknownModeExt.DeepClone().AsObject();
+        modeExt.Remove("column");
+        modeExt["bar_begin"] = document.RmBarBegin;
+
+        var song = document.UnknownSong.DeepClone().AsObject();
+        song["title"] = document.Metadata.Title;
+        song["titleorg"] = document.Metadata.TitleOriginal;
+        song["artist"] = document.Metadata.Artist;
+        song["artistorg"] = document.Metadata.ArtistOriginal;
+        song["file"] = document.Metadata.AudioFile;
+        song["bpm"] = document.Metadata.Bpm;
+
+        var meta = document.UnknownMeta.DeepClone().AsObject();
+        if (!meta.ContainsKey("id")) meta["id"] = 0;
+        if (!meta.ContainsKey("aimode")) meta["aimode"] = "";
+        meta.Remove("preview");
+        if (document.Metadata.PreviewTime > 0) meta["preview"] = document.Metadata.PreviewTime;
+        meta["creator"] = document.Metadata.Creator;
+        meta["cover"] = document.Metadata.CoverFile;
+        meta["background"] = document.Metadata.BackgroundFile;
+        meta["version"] = document.Metadata.Version;
+        meta["mode"] = 7;
+        meta["mode_ext"] = modeExt;
+        meta["song"] = song;
+        root["meta"] = meta;
+
+        root["time"] = new JsonArray(document.Timing
+            .Where(t => t.Bpm.HasValue)
+            .OrderBy(t => t.Beat)
+            .Select(t =>
+            {
+                var item = t.UnknownData?.DeepClone().AsObject() ?? [];
+                item["beat"] = WriteBeat(t.Beat);
+                item["bpm"] = t.Bpm;
+                // RM Free files store delay in seconds.
+                item["delay"] = Math.Round(t.Delay / 1000d, 9, MidpointRounding.AwayFromZero);
+                return (JsonNode)item;
+            }).ToArray());
+
+        if (document.UnknownEffects.Count > 0)
+            root["effect"] = new JsonArray(document.UnknownEffects.Select(e => (JsonNode)e.DeepClone()).ToArray());
+
+        var keyCount = document.KeyCount;
+        var tapWidth = RmFreeRules.TapWidth(keyCount);
+        var slideWidth = RmFreeRules.SlideWidth(keyCount);
+        var notes = new JsonArray();
+        var ordered = document.Notes
+            .Where(note => !note.IsDraft)
+            .Select((note, index) => (note, index))
+            .OrderBy(entry => entry.note.Beat)
+            .ThenBy(entry => entry.note.EffectiveRmX(keyCount))
+            .ThenBy(entry => (int)(entry.note.RmKind ?? RmNoteKind.Tap))
+            .ThenBy(entry => entry.index)
+            .Select(entry => entry.note);
+        foreach (var note in ordered)
+        {
+            var item = note.UnknownData?.DeepClone().AsObject() ?? new JsonObject();
+            item.Remove("type");
+            item.Remove("column");
+            item.Remove("endbeat");
+            item.Remove("dir");
+            item.Remove("seg");
+            item.Remove("ksh");
+            item.Remove("ksm");
+            item.Remove("kst");
+            item["beat"] = WriteBeat(note.Beat);
+            var x = note.EffectiveRmX(keyCount);
+            item["x"] = x;
+            var kind = note.RmKind ?? RmNoteKind.Tap;
+            switch (kind)
+            {
+                case RmNoteKind.FlickLeft:
+                case RmNoteKind.FlickRight:
+                    item["w"] = RmFreeRules.FlickWidth(keyCount, note.RmFlickUnits);
+                    item["dir"] = kind == RmNoteKind.FlickRight ? 2 : 8;
+                    break;
+                case RmNoteKind.Slide:
+                    var head = RmBeatBridge.ToRmBeat(note.Beat);
+                    var segments = new JsonArray();
+                    if (note.RmSlidePoints is { Count: > 0 })
+                    {
+                        foreach (var point in note.RmSlidePoints
+                                     .Select((point, index) => (point, index))
+                                     .OrderBy(entry => entry.point.Beat.Ticks)
+                                     .ThenBy(entry => entry.index)
+                                     .Select(entry => entry.point))
+                        {
+                            var relative = point.Beat - head;
+                            if (relative.Ticks < 0) continue;
+                            var segment = new JsonObject
+                            {
+                                ["beat"] = WriteRmBeat(relative)
+                            };
+                            var dx = point.X - x;
+                            if (dx != 0) segment["x"] = dx;
+                            segments.Add(segment);
+                        }
+                    }
+                    if (segments.Count > 0)
+                    {
+                        item["w"] = slideWidth;
+                        item["seg"] = segments;
+                        if (!note.RmKeysoundHead) item["ksh"] = 0;
+                        if (!note.RmKeysoundMiddle) item["ksm"] = 0;
+                        if (!note.RmKeysoundTail) item["kst"] = 0;
+                    }
+                    else
+                    {
+                        item["w"] = tapWidth;
+                    }
+                    break;
+                default:
+                    item["w"] = tapWidth;
+                    break;
+            }
+            notes.Add(item);
+        }
+
+        var preservedNotes = document.UnknownNotes
+            .Where(note => ReadInt(note, "type", 0) != 1)
+            .Select(note => note.DeepClone().AsObject())
+            .ToList();
+        foreach (var preserved in preservedNotes) notes.Add(preserved);
+
+        var backgroundMusic = document.UnknownNotes.FirstOrDefault(note => ReadInt(note, "type", 0) == 1);
+        if (!string.IsNullOrWhiteSpace(document.Metadata.AudioFile))
+        {
+            backgroundMusic ??= new JsonObject { ["beat"] = WriteBeat(BeatPosition.Zero), ["type"] = 1 };
+            backgroundMusic["beat"] = WriteBeat(BeatPosition.Zero);
+            backgroundMusic["type"] = 1;
+            backgroundMusic["sound"] = document.Metadata.AudioFile;
+            // RM timing rows store delay in seconds, but Malody's BGM marker
+            // still expects the song offset in milliseconds (same as Key mode).
+            // Fill it from the timing offset (or keep an independent imported
+            // offset) so exported MCZ files carry a non-empty initial offset.
+            var timingOffset = TimingMap.FindSongOffsetTiming(document.Timing)?.Delay ?? 0;
+            var preservedOffset = ReadDouble(backgroundMusic, "offset", timingOffset);
+            backgroundMusic["offset"] = ToMalodyOffset(
+                double.IsFinite(preservedOffset) ? preservedOffset : timingOffset);
+            notes.Add(backgroundMusic);
+        }
+        root["note"] = notes;
+
+        foreach (var pair in unknownRoot)
             root[pair.Key] = pair.Value?.DeepClone();
         root["extra"] = extra;
         return root.ToJsonString(Options);
     }
+
+    private static JsonArray WriteRmBeat(RmBeat beat) => [beat.Bar, beat.Num, beat.Den];
 
     private static int ToMalodyOffset(double value) => (int)Math.Clamp(
         Math.Round(value, MidpointRounding.AwayFromZero), int.MinValue, int.MaxValue);

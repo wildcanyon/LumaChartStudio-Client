@@ -67,7 +67,8 @@ public sealed record DesktopChartValidationPresentation(
     ChartIssue? FirstIssue,
     string ManualCheckMessage,
     string? SaveBlockingMessage,
-    DesktopChartIssueNavigationPlan? Navigation)
+    DesktopChartIssueNavigationPlan? Navigation,
+    int OutOfBoundsNoteCount = 0)
 {
     public int TotalIssueCount => Issues.Count;
     public bool CanSave => Issues.Count == 0;
@@ -87,7 +88,10 @@ public static class DesktopChartValidationPresenter
         var issues = ChartValidator.Validate(document).ToArray();
         var overlappingNoteCount = issues.Count(issue =>
             issue.Kind == ChartIssueKind.OverlappingNotes);
-        var crossingLongNoteCount = issues.Length - overlappingNoteCount;
+        var crossingLongNoteCount = issues.Count(issue =>
+            issue.Kind == ChartIssueKind.CrossingLongNotes);
+        var outOfBoundsNoteCount = issues.Count(issue =>
+            issue.Kind == ChartIssueKind.OutOfBounds);
         var firstIssue = issues.FirstOrDefault();
         if (firstIssue == null)
         {
@@ -98,13 +102,16 @@ public static class DesktopChartValidationPresenter
                 null,
                 ManualCheckSuccessMessage,
                 null,
-                null);
+                null,
+                outOfBoundsNoteCount);
         }
 
-        var manualCheckMessage =
-            LocalizationCatalog.Format("发现 {0} 项错误：重叠键 {1}，LN 交叉 {2}。\n\n已定位最靠下的一项：{3}（{4}）。", issues.Length, overlappingNoteCount, crossingLongNoteCount, firstIssue.Message, firstIssue.Beat);
-        var saveBlockingMessage =
-            LocalizationCatalog.Format("保存已暂停：发现 {0} 项谱面错误。\n\n重叠键：{1}\nLN 交叉：{2}\n\n已定位并选中最靠下的一项，请修复后再次保存。", issues.Length, overlappingNoteCount, crossingLongNoteCount);
+        var manualCheckMessage = outOfBoundsNoteCount > 0
+            ? LocalizationCatalog.Format("发现 {0} 项错误：重叠键 {1}，LN 交叉 {2}，方向超界 {3}。\n\n已定位最靠下的一项：{4}（{5}）。", issues.Length, overlappingNoteCount, crossingLongNoteCount, outOfBoundsNoteCount, firstIssue.Message, firstIssue.Beat)
+            : LocalizationCatalog.Format("发现 {0} 项错误：重叠键 {1}，LN 交叉 {2}。\n\n已定位最靠下的一项：{3}（{4}）。", issues.Length, overlappingNoteCount, crossingLongNoteCount, firstIssue.Message, firstIssue.Beat);
+        var saveBlockingMessage = outOfBoundsNoteCount > 0
+            ? LocalizationCatalog.Format("保存已暂停：发现 {0} 项谱面错误。\n\n重叠键：{1}\nLN 交叉：{2}\n方向超界：{3}\n\n已定位并选中最靠下的一项，请修复后再次保存。", issues.Length, overlappingNoteCount, crossingLongNoteCount, outOfBoundsNoteCount)
+            : LocalizationCatalog.Format("保存已暂停：发现 {0} 项谱面错误。\n\n重叠键：{1}\nLN 交叉：{2}\n\n已定位并选中最靠下的一项，请修复后再次保存。", issues.Length, overlappingNoteCount, crossingLongNoteCount);
 
         return new DesktopChartValidationPresentation(
             issues,
@@ -113,6 +120,7 @@ public static class DesktopChartValidationPresenter
             firstIssue,
             manualCheckMessage,
             saveBlockingMessage,
-            DesktopChartIssueNavigationPlanner.Create(document, firstIssue, hiddenGroups));
+            DesktopChartIssueNavigationPlanner.Create(document, firstIssue, hiddenGroups),
+            outOfBoundsNoteCount);
     }
 }

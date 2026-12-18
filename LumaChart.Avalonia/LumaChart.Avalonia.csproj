@@ -1,9 +1,10 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
     <ProjectReference Include="..\LumaChart.Application\LumaChart.Application.csproj" />
     <ProjectReference Include="..\LumaChart.Core\LumaChart.Core.csproj" />
     <ProjectReference Include="..\LumaChart.Online\LumaChart.Online.csproj" />
+    <ProjectReference Include="..\LumaChart.RmFree.Core\LumaChart.RmFree.Core.csproj" />
     <ProjectReference Include="..\LumaChart.Storage.Abstractions\LumaChart.Storage.Abstractions.csproj" />
   </ItemGroup>
 

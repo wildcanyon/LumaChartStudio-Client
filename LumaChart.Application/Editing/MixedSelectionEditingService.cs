@@ -1,4 +1,5 @@
 using LumaChart.Core.Models;
+using LumaChart.RmFree.Core;
 
 namespace LumaChart.Application.Editing;
 
@@ -224,7 +225,24 @@ public static class MixedSelectionEditingService
     {
         var note = source.Clone();
         note.Id = Guid.NewGuid();
-        note.Beat = BasicChartEditingService.OffsetExact(targetBeat, source.Beat, minimumBeat);
+        var pastedBeat = BasicChartEditingService.OffsetExact(targetBeat, source.Beat, minimumBeat);
+        note.Beat = pastedBeat;
+        if (note.RmSlidePoints is { Count: > 0 } rmPoints)
+        {
+            // RmSlidePoints store absolute beats; shift every waypoint by the
+            // same head delta so a pasted polyline keeps its exact shape.
+            var deltaTicks = (long)Math.Round(
+                (pastedBeat.Value - source.Beat.Value) * RmBeat.TicksPerBeat);
+            foreach (var point in rmPoints)
+                point.Beat = new RmBeat(Math.Max(0, point.Beat.Ticks + deltaTicks));
+            rmPoints.Sort((left, right) => left.Beat.Ticks.CompareTo(right.Beat.Ticks));
+            // A copied polyline may carry redundant stops from older edits;
+            // paste stores only real corners / the tail.
+            RmFreeEditingService.SimplifySlidePoints(
+                rmPoints,
+                RmBeatBridge.ToRmBeat(pastedBeat),
+                note.EffectiveRmX(session.Document.KeyCount));
+        }
         if (!note.IsDraft && note.Lane >= session.Document.KeyCount)
         {
             note.IsDraft = true;
@@ -237,6 +255,18 @@ public static class MixedSelectionEditingService
             if (note.EndBeat.Value.CompareTo(note.Beat) <= 0)
                 note.EndBeat = note.Beat + 1d / Math.Clamp(session.SnapDivision, 1, 1920);
         }
+        if (note.BgNodes is { Count: > 0 } bgNodes)
+        {
+            var beatDelta = pastedBeat.Value - source.Beat.Value;
+            foreach (var node in bgNodes)
+            {
+                if (!double.IsFinite(node.Beat)) continue;
+                node.Beat = Math.Max(0.0, node.Beat + beatDelta);
+            }
+            bgNodes.Sort((a, b) => a.Beat.CompareTo(b.Beat));
+            if (note.EndBeat.HasValue && bgNodes.Count >= 2)
+                bgNodes[^1].Beat = Math.Max(bgNodes[^2].Beat + 1e-6, note.EndBeat.Value.Value);
+        }
         return note;
     }
 
@@ -247,12 +277,28 @@ public static class MixedSelectionEditingService
     /// </summary>
     private static ChartNote[] Deduplicate(ChartDocument document, IEnumerable<ChartNote> pasted)
     {
-        var occupied = document.Notes.Select(NoteKey).ToHashSet();
-        return pasted.Where(note => occupied.Add(NoteKey(note))).ToArray();
+        var occupied = document.Notes.Select(note => NoteKey(note, document)).ToHashSet();
+        return pasted.Where(note => occupied.Add(NoteKey(note, document))).ToArray();
     }
 
-    private static (bool IsDraft, int Column, BeatPosition Beat) NoteKey(ChartNote note) =>
-        (note.IsDraft, note.IsDraft ? note.DraftColumn : note.Lane, note.Beat);
+    private static (bool IsDraft, int Column, BeatPosition Beat, int RmX, bool Vivid, bool VividBackground,
+        int VividWidth, BeatPosition? VividEnd, Guid? VividUnique) NoteKey(ChartNote note, ChartDocument document)
+    {
+        var vivid = document.IsVivid4Ksp;
+        var vividBackground = vivid && note.VividBackground;
+        return
+        (note.IsDraft,
+         note.IsDraft ? note.DraftColumn : note.Lane,
+         note.Beat,
+         document.IsRmFree && note.RmKind.HasValue ? note.EffectiveRmX(document.KeyCount) : -1,
+         vivid,
+         vividBackground,
+         vivid ? Math.Clamp(note.VividWidth <= 0 ? 1 : note.VividWidth, 1, 4) : 0,
+         vivid ? note.EndBeat : null,
+         // Background decorations may stack; every other 4KSP note only
+         // dedupes against exact beat/lane/width/end duplicates.
+         vividBackground ? note.Id : null);
+    }
 
     private static (BeatPosition Beat, TimingEffectKind? Effect, double Value, string Name) EffectKey(TimingEvent timing) =>
         (timing.Beat, timing.Effect, timing.EffectValue, timing.EffectFieldName ?? string.Empty);

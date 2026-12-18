@@ -116,7 +116,7 @@ public static class ChartMetadataEditingService
             error = "谱面文字不能包含换行或控制字符。";
             return false;
         }
-        if (draft.KeyCount is < 1 or > 18)
+        if (draft.KeyCount is < 1 or > 20)
         {
             edit = null;
             error = "轨道数必须在 1–18 之间。";
@@ -201,7 +201,7 @@ public static class ChartMetadataEditingService
             return false;
         }
 
-        var keyCount = draft.KeyCount is >= 1 and <= 18
+        var keyCount = draft.KeyCount is >= 1 and <= 20
             ? draft.KeyCount
             : fallback.KeyCount;
         var bpm = TryNumber(draft.Bpm, out var parsedBpm) &&
@@ -486,7 +486,7 @@ public static class ChartMetadataEditingService
             throw new ArgumentOutOfRangeException(nameof(edit));
         if (!double.IsFinite(edit.Offset) || edit.Offset is < -600_000 or > 600_000)
             throw new ArgumentOutOfRangeException(nameof(edit));
-        if (edit.KeyCount is < 1 or > 18) throw new ArgumentOutOfRangeException(nameof(edit));
+        if (edit.KeyCount is < 1 or > 20) throw new ArgumentOutOfRangeException(nameof(edit));
         if (!double.IsFinite(edit.OverallDifficulty) || edit.OverallDifficulty is < 0 or > 10)
             throw new ArgumentOutOfRangeException(nameof(edit));
         if (!double.IsFinite(edit.HpDrainRate) || edit.HpDrainRate is < 0 or > 10)

@@ -1113,6 +1113,27 @@ public sealed class DesktopDocumentWorkspace
 
         var sourceChanged = sourceExists && currentSourceHash != null && !sourceMatchesManifest;
         Exception? sourceLoadError = sourceFingerprintError;
+        if (document == null && workingExists && sourceExists && currentWorkingHash != null)
+        {
+            // Never discard a newer, parseable working copy just because the
+            // manifest fingerprint is stale. This was losing unsaved edits
+            // (including 4KSP background decorations) on the next launch.
+            try
+            {
+                if (File.GetLastWriteTimeUtc(workingPath) > File.GetLastWriteTimeUtc(sourcePath))
+                {
+                    document = await LoadWorkingCopyAsync(workingPath, cancellationToken).ConfigureAwait(false);
+                    dirty = true;
+                    recoveryWarnings.Add(
+                        $"{sourcePath}: working copy is newer than its source; recovered unsaved edits.");
+                }
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                workingCacheError = exception;
+                document = null;
+            }
+        }
         if (document == null && sourceExists)
         {
             try

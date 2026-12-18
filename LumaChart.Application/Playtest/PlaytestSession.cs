@@ -1,5 +1,6 @@
 using LumaChart.Core.Models;
 using LumaChart.Core.Timing;
+using LumaChart.Core.Vivid;
 
 namespace LumaChart.Application.Playtest;
 
@@ -19,9 +20,13 @@ public sealed class PlaytestRuntimeNote
         double startMilliseconds,
         double endMilliseconds,
         double startScrollPosition,
-        double endScrollPosition)
+        double endScrollPosition,
+        int lane = -1,
+        bool? isHold = null)
     {
         Note = note;
+        Lane = lane >= 0 ? lane : note.Lane;
+        IsHold = isHold ?? note.IsHold;
         StartMilliseconds = startMilliseconds;
         EndMilliseconds = endMilliseconds;
         StartScrollPosition = startScrollPosition;
@@ -29,6 +34,9 @@ public sealed class PlaytestRuntimeNote
     }
 
     public ChartNote Note { get; }
+    /// <summary>4KSP wide notes are expanded into one ordinary playable lane per covered column.</summary>
+    public int Lane { get; }
+    public bool IsHold { get; }
     public double StartMilliseconds { get; }
     public double EndMilliseconds { get; }
     public double StartScrollPosition { get; }
@@ -121,7 +129,7 @@ public sealed class PlaytestSession
         TimingMap = new TimingMap(Document.Timing);
         ScrollMap = new ScrollSpeedMap(Document.Timing, scrollMinimumMultiplier);
         JumpMap = new JumpOffsetMap(Document.Timing, TimingMap, ScrollMap);
-        KeyCount = Math.Clamp(Document.KeyCount, 1, 18);
+        KeyCount = Math.Clamp(Document.KeyCount, 1, 20);
         StartMilliseconds = Math.Max(
             0,
             TimingMap.BeatToMilliseconds(
@@ -137,19 +145,26 @@ public sealed class PlaytestSession
         // 只算 scroll 积分会把长条压扁：谱面 `_song_27543` 的 287→288 那条长条横跨定格段
         // （scroll 0.0001 + 两条 0.5 拍 jump），纯积分算出来长 0.0001 拍 → 渲染成 0 长度，
         // 就是「长条变成 0 长度但颜色还是蓝的」。同谱 291.5→292 的三根应为 4.5 拍长，纯积分只给 0.5 拍。
-        notes = Document.Notes
-            .Where(note => !note.IsDraft)
-            .Select(note => new PlaytestRuntimeNote(
-                note,
-                TimingMap.BeatToMilliseconds(note.Beat),
-                TimingMap.BeatToMilliseconds(note.EndBeat ?? note.Beat),
-                ScrollPositionAt(note.Beat),
-                ScrollPositionAt(note.EndBeat ?? note.Beat)))
+        var runtimeNotes = new List<PlaytestRuntimeNote>();
+        foreach (var note in Document.Notes.Where(note => !note.IsDraft &&
+                                                         !(Document.IsVivid4Ksp && note.VividBackground)))
+        {
+            var isVivid = Document.IsVivid4Ksp;
+            var style = isVivid ? VividNoteStyle.FromNote(note) : default;
+            var isHold = isVivid ? style.Kind is 2 or 11 : note.IsHold;
+            var startMs = TimingMap.BeatToMilliseconds(note.Beat);
+            var endMs = TimingMap.BeatToMilliseconds(note.EndBeat ?? note.Beat);
+            var startScroll = ScrollPositionAt(note.Beat);
+            var endScroll = ScrollPositionAt(note.EndBeat ?? note.Beat);
+            runtimeNotes.Add(new PlaytestRuntimeNote(
+                note, startMs, endMs, startScroll, endScroll, note.Lane, isHold));
+        }
+        notes = runtimeNotes
             .OrderBy(note => note.StartMilliseconds)
-            .ThenBy(note => note.Note.Lane)
+            .ThenBy(note => note.Lane)
             .ToList();
         laneQueues = Enumerable.Range(0, KeyCount)
-            .Select(lane => notes.Where(note => note.Note.Lane == lane).ToList())
+            .Select(lane => notes.Where(note => note.Lane == lane).ToList())
             .ToArray();
         laneIndexes = new int[KeyCount];
         activeHolds = new PlaytestRuntimeNote?[KeyCount];
@@ -260,7 +275,7 @@ public sealed class PlaytestSession
         candidate.HeadJudged = true;
         candidate.Grade = Grade(offset, JudgementWindows);
         laneIndexes[lane] = index + 1;
-        if (candidate.Note.IsHold)
+        if (candidate.IsHold)
         {
             candidate.Holding = true;
             activeHolds[lane] = candidate;
@@ -358,13 +373,13 @@ public sealed class PlaytestSession
             if (note.HeadJudged || note.Completed) continue;
             note.HeadJudged = true;
             note.Grade = PlaytestHitGrade.Best;
-            var lane = note.Note.Lane;
+            var lane = note.Lane;
             if (lane >= 0 && lane < activeHolds.Length)
             {
-                autoReleaseMilliseconds[lane] = note.Note.IsHold
+                autoReleaseMilliseconds[lane] = note.IsHold
                     ? note.EndMilliseconds
                     : Math.Max(autoReleaseMilliseconds[lane], currentMilliseconds + 65);
-                if (note.Note.IsHold)
+                if (note.IsHold)
                 {
                     note.Holding = true;
                     activeHolds[lane] = note;
@@ -379,7 +394,7 @@ public sealed class PlaytestSession
     private void Complete(PlaytestRuntimeNote note)
     {
         if (note.Completed) return;
-        var lane = note.Note.Lane;
+        var lane = note.Lane;
         if (lane >= 0 && lane < activeHolds.Length && ReferenceEquals(activeHolds[lane], note))
             activeHolds[lane] = null;
         note.Completed = true;

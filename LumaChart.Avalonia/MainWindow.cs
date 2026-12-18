@@ -1,4 +1,4 @@
-﻿using Avalonia;
+using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Presenters;
@@ -34,12 +34,14 @@ using LumaChart.Avalonia.Evidence;
 using LumaChart.Avalonia.Infrastructure;
 using LumaChart.Avalonia.Rendering;
 using LumaChart.Avalonia.Services;
+using LumaChart.RmFree.Core;
 using LumaChart.Avalonia.ViewModels;
 using LumaChart.Core.Analysis;
 using LumaChart.Core.IO;
 using LumaChart.Core.Editing;
 using LumaChart.Core.Models;
 using LumaChart.Core.Timing;
+using LumaChart.Core.Vivid;
 using LumaChart.Online;
 using System.Diagnostics;
 using System.Globalization;
@@ -210,6 +212,33 @@ public sealed class MainWindow : PlatformWindow
     private readonly TranslateTransform quickEditPaletteTransform = new();
     private readonly Border quickValuesPalette = new();
     private readonly StackPanel quickValuesPaletteBody = new();
+    private Button? rmConvertButton;
+    private Button? rmExportButton;
+    private Button? vividConvertButton;
+    private Button? vividExportButton;
+    private Button? vividNotePickerButton;
+    private readonly Border vividPalette = new();
+    private readonly Viewbox vividPaletteScaleHost = new();
+    private readonly StackPanel vividPaletteContent = new();
+    private VividNotePalette? vividPaletteBodyControl;
+    private readonly Button vividPaletteCollapseButton = new();
+    private readonly Border vividPaletteResizeGrip = new();
+    private readonly TranslateTransform vividPaletteTransform = new();
+    private bool vividPaletteDragging;
+    private Point vividPaletteDragStart;
+    private double vividPaletteDragStartX;
+    private double vividPaletteDragStartY;
+    private double vividPaletteBaseLeft;
+    private double vividPaletteBaseTop;
+    private bool vividPaletteResizing;
+    private Point vividPaletteResizeStart;
+    private double vividPaletteResizeStartWidth;
+    private double vividPaletteResizeStartHeight;
+    private double vividPaletteResizeStartTransformX;
+    private double vividPaletteWidth = 370;
+    private double vividPaletteHeight = 560;
+    private bool vividPaletteCollapsed;
+    private WrapPanel? vividInspectorPanel;
     private readonly Button quickValuesPaletteCollapseButton = new();
     private readonly TranslateTransform quickValuesPaletteTransform = new();
     private readonly TextBlock quickSnapText = new();
@@ -438,6 +467,15 @@ public sealed class MainWindow : PlatformWindow
     private string noteSoundPickerLastInputRoute = "none";
     private bool noteSoundPickerEscapeRestoredFocus;
     private readonly TextBox noteGroupBox = new();
+    // Native RM slide / Flick controls shown inside the Note tab.
+    private Button? rmKeysoundHeadToggle;
+    private Button? rmKeysoundMiddleToggle;
+    private Button? rmKeysoundTailToggle;
+    private TextBlock? rmFlickDistanceText;
+    private Button? rmFlickDistanceMinusButton;
+    private Button? rmFlickDistancePlusButton;
+    private TextBlock? rmWaypointEditHint;
+    private bool rmInspectorSwitchesUpdating;
     // Note last written into the inspector boxes and the values written, so a
     // refresh can tell unapplied user input apart from a stale stored value.
     private Guid? noteInspectorNoteId;
@@ -792,7 +830,7 @@ public sealed class MainWindow : PlatformWindow
     private Button? extensionMenuButton;
     // Credits for this fork. Kept in one place so the repository can move
     // without hunting through the About layer.
-    private const string ForkAuthorName = "Kusb123";
+    private const string ForkAuthorName = "wildcanyon";
     private const string ForkRepositoryUrl = "https://github.com/kusb114514/LumaChartStudio-Client";
     private const string UpstreamRepositoryUrl = "https://github.com/cux-rn/LumaChartStudio-Client";
     private const string ForkChangesFile = "CHANGELOG-kusb.md";
@@ -3920,6 +3958,38 @@ public sealed class MainWindow : PlatformWindow
         var libraryButton = TitleBarToolButton("曲库", (_, _) => ShowLibrary(focusSearch: true));
         libraryButton.Margin = new Thickness(0);
         AutomationProperties.SetAutomationId(libraryButton, "Title.Library");
+        rmConvertButton = TitleBarToolButton("转为 RM Free", (_, _) => ToggleRmFreeMode());
+        rmConvertButton.Foreground = new SolidColorBrush(Color.Parse("#7DE7A8"));
+        ToolTip.SetTip(rmConvertButton, "将当前 Key 谱面就地转换为 MalodyV Slide Free RM，并启用原生 Flick / 折线工具");
+        AutomationProperties.SetAutomationId(rmConvertButton, "Title.RmConvert");
+        rmExportButton = TitleBarToolButton("导出 RM MCZ", async (_, _) => await ExportRmFreeMczAsync());
+        rmExportButton.Foreground = new SolidColorBrush(Color.Parse("#8CF0B6"));
+        rmExportButton.Background = new SolidColorBrush(Color.Parse("#173D2D"));
+        rmExportButton.BorderBrush = new SolidColorBrush(Color.Parse("#397A5A"));
+        rmExportButton.Margin = new Thickness(0, 0, 6, 0);
+        rmExportButton.IsVisible = false;
+        ToolTip.SetTip(rmExportButton, "把当前 RM Free 谱面导出为可直接导入 Malody V 的 .mcz 谱包（谱面 + 音频 + 背景）");
+        AutomationProperties.SetAutomationId(rmExportButton, "Title.RmExportMcz");
+        vividConvertButton = TitleBarToolButton("转为 4KSP", async (_, _) => await ToggleVivid4KspMode());
+        vividConvertButton.Foreground = new SolidColorBrush(Color.Parse("#FFB8D9"));
+        ToolTip.SetTip(vividConvertButton, "将当前 4K Key 谱面转换为 MalodyV 4KSP（vivid/stasis .vsc/.vsm）模式；保留 Timing 与 Tap/LN，导出为可游玩的 .mcz 谱包");
+        AutomationProperties.SetAutomationId(vividConvertButton, "Title.VividConvert");
+        vividExportButton = TitleBarToolButton("导出 4KSP MCZ", async (_, _) => await ExportVividMczAsync());
+        vividExportButton.Foreground = new SolidColorBrush(Color.Parse("#FFD0E6"));
+        vividExportButton.Background = new SolidColorBrush(Color.Parse("#3D1730"));
+        vividExportButton.BorderBrush = new SolidColorBrush(Color.Parse("#7A3963"));
+        vividExportButton.Margin = new Thickness(0, 0, 6, 0);
+        vividExportButton.IsVisible = false;
+        ToolTip.SetTip(vividExportButton, "把当前 4KSP 谱面导出为 MalodyV 可导入游玩的 .mcz（vivid/stasis .vsc + .vsm + 歌曲/封面/故事板）");
+        AutomationProperties.SetAutomationId(vividExportButton, "Title.VividExportMcz");
+        vividNotePickerButton = TitleBarToolButton("4KSP 音符", (_, _) => ShowVividNotePicker());
+        vividNotePickerButton.Foreground = new SolidColorBrush(Color.Parse("#FFE0EF"));
+        vividNotePickerButton.Background = new SolidColorBrush(Color.Parse("#3A2532"));
+        vividNotePickerButton.BorderBrush = new SolidColorBrush(Color.Parse("#8A4A70"));
+        vividNotePickerButton.Margin = new Thickness(0, 0, 6, 0);
+        vividNotePickerButton.IsVisible = false;
+        ToolTip.SetTip(vividNotePickerButton, "打开 4KSP 专用音符选择窗口：note宽 1-4（bumper 长度）、S 严判、B 地雷、长条");
+        AutomationProperties.SetAutomationId(vividNotePickerButton, "Title.VividNotePicker");
         var titleActions = new StackPanel
         {
             Orientation = Orientation.Horizontal,
@@ -3930,6 +4000,11 @@ public sealed class MainWindow : PlatformWindow
                 titleSaveStateText,
                 friendsButton,
                 onlineButton,
+                rmConvertButton,
+                rmExportButton,
+                vividConvertButton,
+                vividExportButton,
+                vividNotePickerButton,
                 libraryButton
             }
         };
@@ -5859,11 +5934,15 @@ public sealed class MainWindow : PlatformWindow
         Grid.SetColumnSpan(commandMenuButton, 5);
         workbench.Children.Add(commandMenuButton);
         var quickPalette = BuildQuickEditPalette();
+        var vividPaletteHost = BuildVividNotePalette();
         var quickValues = BuildQuickValuesPalette();
         var roomCollaboration = BuildRoomCollaborationPanel();
         Grid.SetColumn(quickPalette, 2);
         Grid.SetColumnSpan(quickPalette, WindowsInspectorParityPolicy.FloatingPaletteColumnSpan);
         workbench.Children.Add(quickPalette);
+        Grid.SetColumn(vividPaletteHost, 2);
+        Grid.SetColumnSpan(vividPaletteHost, WindowsInspectorParityPolicy.FloatingPaletteColumnSpan);
+        workbench.Children.Add(vividPaletteHost);
         Grid.SetColumn(quickValues, 2);
         Grid.SetColumnSpan(quickValues, WindowsInspectorParityPolicy.FloatingPaletteColumnSpan);
         workbench.Children.Add(quickValues);
@@ -7403,6 +7482,22 @@ public sealed class MainWindow : PlatformWindow
         AddQuickTimelineToolButton(
             right, TimelineTool.Hold, "长键", "M4,1 H13 V17 H4 Z M7,4 H10 V14 H7 Z");
         AddQuickTimelineToolButton(
+            right, TimelineTool.RmFlickLeft, "左滑", "M14,4 L5,8.5 L14,13 M5,8.5 H16");
+        AddQuickTimelineToolButton(
+            right, TimelineTool.RmFlickRight, "右滑", "M3,4 L12,8.5 L3,13 M12,8.5 H1");
+        AddQuickTimelineToolButton(
+            right, TimelineTool.RmSlide, "折线", "M3,15 V10 H8 V5 H15 M15,5 L12,3 M15,5 L12,7");
+        ToolTip.SetTip(quickTimelineToolButtons[TimelineTool.RmFlickLeft],
+            "RM 左滑 Flick：先点击位置，再移动鼠标或按 ← → 选方向、+ / − 调距离（1 格到最远轨道），再次点击或 Enter 放置；右键 / Esc 取消");
+        ToolTip.SetTip(quickTimelineToolButtons[TimelineTool.RmFlickRight],
+            "RM 右滑 Flick：先点击位置，再移动鼠标或按 ← → 选方向、+ / − 调距离（1 格到最远轨道），再次点击或 Enter 放置；右键 / Esc 取消");
+        ToolTip.SetTip(quickTimelineToolButtons[TimelineTool.RmSlide],
+            "RM 折线：依次点击折点，横平竖直；Enter / 双击完成，右键依次撤回上一折点（删到最后一个再右键删除整条折线），Esc 取消。选中滑条后可点折点圆点按 Delete 删除中间节点");
+        AddQuickTimelineToolButton(
+            right, TimelineTool.VividBackgroundEdit, "装饰自定义", "M2,4 H15 V8 H2 Z M4,10 H13 V15 H4 Z M6,6 V13");
+        AddQuickTimelineToolButton(
+            right, TimelineTool.VividBackgroundNodeCreate, "节点创建", "M8,2 V16 M2,9 H14 M8,7 A2,2 0 1 0 8,11 A2,2 0 1 0 8,7");
+        AddQuickTimelineToolButton(
             right, TimelineTool.Erase, "擦除", "M2,11 L10,2 L15,7 L8,14 H4 Z M8,14 H15");
         var quickGroupButton = QuickPaletteButton("分组 0", "M8.5,1 A7.5,7.5 0 1 1 8.5,16 A7.5,7.5 0 1 1 8.5,1",
             (_, _) =>
@@ -7550,6 +7645,230 @@ public sealed class MainWindow : PlatformWindow
         quickEditPalette.Child = contentHost;
         AutomationProperties.SetAutomationId(quickEditPalette, "Editor.QuickPalette");
         return quickEditPalette;
+    }
+
+    /// <summary>Builds the built-in floating 4KSP note palette (inside the editor, not an OS window).</summary>
+    private Control BuildVividNotePalette()
+    {
+        vividPaletteBodyControl = new VividNotePalette(timeline.VividPlacementStyle);
+        vividPaletteBodyControl.StyleRequested += OnVividStyleRequested;
+        vividPaletteBodyControl.BackgroundShapePresetRequested += ApplyVividBackgroundShapePreset;
+        vividPaletteCollapseButton.Content = "−";
+        vividPaletteCollapseButton.Width = 23;
+        vividPaletteCollapseButton.Height = 20;
+        vividPaletteCollapseButton.Padding = new Thickness(0);
+        vividPaletteCollapseButton.Background = PanelBrush;
+        vividPaletteCollapseButton.Foreground = Brushes.White;
+        vividPaletteCollapseButton.BorderBrush = StrokeBrush;
+        vividPaletteCollapseButton.BorderThickness = new Thickness(1);
+        vividPaletteCollapseButton.CornerRadius = new CornerRadius(3);
+        AutomationProperties.SetAutomationId(vividPaletteCollapseButton, "Editor.VividPalette.Toggle");
+        ToolTip.SetTip(vividPaletteCollapseButton, "折叠 / 展开 4KSP 音符浮窗");
+        vividPaletteCollapseButton.Click += (_, _) =>
+        {
+            vividPaletteCollapsed = !vividPaletteCollapsed;
+            ApplyVividPaletteLayout();
+        };
+        var header = new Border
+        {
+            Height = 28,
+            Cursor = new Cursor(StandardCursorType.SizeAll),
+            Background = new SolidColorBrush(Color.Parse("#ED1A1E20")),
+            BorderBrush = new SolidColorBrush(Color.Parse("#31383B")),
+            BorderThickness = new Thickness(0, 0, 0, 1),
+            CornerRadius = new CornerRadius(3, 3, 0, 0),
+            Child = new Grid
+            {
+                Margin = new Thickness(8, 0, 3, 0),
+                ColumnDefinitions = new ColumnDefinitions("*,Auto,25"),
+                Children =
+                {
+                    new TextBlock
+                    {
+                        Text = "4KSP 音符",
+                        Foreground = new SolidColorBrush(Color.Parse("#D8C4CF")),
+                        FontSize = 10,
+                        FontWeight = FontWeight.SemiBold,
+                        VerticalAlignment = VerticalAlignment.Center
+                    },
+                    new Border
+                    {
+                        Width = 20,
+                        Height = 2,
+                        Margin = new Thickness(0, 0, 5, 0),
+                        Background = new SolidColorBrush(Color.Parse("#566166")),
+                        CornerRadius = new CornerRadius(1),
+                        VerticalAlignment = VerticalAlignment.Center
+                    },
+                    vividPaletteCollapseButton
+                }
+            }
+        };
+        ToolTip.SetTip(header, "按住拖动 4KSP 音符浮窗");
+        header.PointerPressed += VividPaletteHeader_PointerPressed;
+        header.PointerMoved += VividPaletteHeader_PointerMoved;
+        header.PointerReleased += VividPaletteHeader_PointerReleased;
+        header.PointerCaptureLost += (_, _) => EndVividPaletteDrag();
+        Grid.SetColumn(header.Child as Control, 0);
+        if (header.Child is Grid headerGrid)
+        {
+            var rule = (Control)headerGrid.Children[1];
+            Grid.SetColumn(rule, 1);
+            Grid.SetColumn(vividPaletteCollapseButton, 2);
+        }
+        vividPaletteResizeGrip.Width = 14;
+        vividPaletteResizeGrip.Height = 14;
+        vividPaletteResizeGrip.HorizontalAlignment = HorizontalAlignment.Right;
+        vividPaletteResizeGrip.VerticalAlignment = VerticalAlignment.Bottom;
+        vividPaletteResizeGrip.Margin = new Thickness(0, 0, 1, 1);
+        vividPaletteResizeGrip.Background = new SolidColorBrush(Color.Parse("#664B565B"));
+        vividPaletteResizeGrip.Cursor = new Cursor(StandardCursorType.SizeAll);
+        ToolTip.SetTip(vividPaletteResizeGrip, "拖动调整 4KSP 音符浮窗尺寸");
+        vividPaletteResizeGrip.PointerPressed += VividPaletteResizeGrip_PointerPressed;
+        vividPaletteResizeGrip.PointerMoved += VividPaletteResizeGrip_PointerMoved;
+        vividPaletteResizeGrip.PointerReleased += VividPaletteResizeGrip_PointerReleased;
+        vividPaletteResizeGrip.PointerCaptureLost += (_, _) => EndVividPaletteResize();
+        vividPalette.Background = new SolidColorBrush(Color.Parse("#F51A1D20"));
+        vividPalette.BorderBrush = new SolidColorBrush(Color.Parse("#6A4A5C"));
+        vividPalette.BorderThickness = new Thickness(1);
+        vividPalette.CornerRadius = new CornerRadius(4);
+        vividPalette.Padding = new Thickness(5);
+        vividPalette.HorizontalAlignment = HorizontalAlignment.Left;
+        vividPalette.VerticalAlignment = VerticalAlignment.Top;
+        vividPalette.Margin = new Thickness(22, 84, 0, 0);
+        vividPalette.ZIndex = 34;
+        vividPalette.IsVisible = false;
+        vividPalette.RenderTransform = vividPaletteTransform;
+        vividPaletteContent.Spacing = 4;
+        vividPaletteContent.Children.Add(header);
+        vividPaletteContent.Children.Add(vividPaletteBodyControl);
+        vividPaletteScaleHost.Stretch = Stretch.Uniform;
+        vividPaletteScaleHost.Child = vividPaletteContent;
+        vividPaletteScaleHost.Width = vividPaletteWidth;
+        vividPaletteScaleHost.Height = vividPaletteHeight;
+        var contentHost = new Grid();
+        contentHost.Children.Add(vividPaletteScaleHost);
+        contentHost.Children.Add(vividPaletteResizeGrip);
+        vividPalette.Child = contentHost;
+        AutomationProperties.SetAutomationId(vividPalette, "Editor.VividPalette");
+        return vividPalette;
+    }
+
+    private void ApplyVividPaletteLayout()
+    {
+        if (vividPaletteBodyControl == null) return;
+        vividPaletteBodyControl.IsVisible = !vividPaletteCollapsed;
+        vividPaletteCollapseButton.Content = vividPaletteCollapsed ? "+" : "−";
+        vividPaletteScaleHost.Width = vividPaletteWidth;
+        vividPaletteScaleHost.Height = vividPaletteCollapsed ? 40 : vividPaletteHeight;
+    }
+
+    private void VividPaletteHeader_PointerPressed(object? sender, PointerPressedEventArgs eventArgs)
+    {
+        if (sender is not Control header || vividPaletteCollapseButton.IsPointerOver ||
+            !eventArgs.GetCurrentPoint(header).Properties.IsLeftButtonPressed)
+            return;
+        var current = vividPalette.TranslatePoint(new Point(0, 0), editorWorkbench);
+        if (!current.HasValue) return;
+        vividPaletteDragging = true;
+        vividPaletteDragStart = eventArgs.GetPosition(editorWorkbench);
+        vividPaletteDragStartX = vividPaletteTransform.X;
+        vividPaletteDragStartY = vividPaletteTransform.Y;
+        vividPaletteBaseLeft = current.Value.X - vividPaletteTransform.X;
+        vividPaletteBaseTop = current.Value.Y - vividPaletteTransform.Y;
+        eventArgs.Pointer.Capture(header);
+        eventArgs.Handled = true;
+    }
+
+    private void VividPaletteHeader_PointerMoved(object? sender, PointerEventArgs eventArgs)
+    {
+        if (!vividPaletteDragging || sender is not Control header ||
+            !eventArgs.GetCurrentPoint(header).Properties.IsLeftButtonPressed)
+            return;
+        var point = eventArgs.GetPosition(editorWorkbench);
+        var x = vividPaletteDragStartX + point.X - vividPaletteDragStart.X;
+        var y = vividPaletteDragStartY + point.Y - vividPaletteDragStart.Y;
+        vividPaletteTransform.X = Math.Clamp(x,
+            4 - vividPaletteBaseLeft,
+            Math.Max(4 - vividPaletteBaseLeft,
+                editorWorkbench.Bounds.Width - vividPalette.Bounds.Width - vividPaletteBaseLeft - 4));
+        vividPaletteTransform.Y = Math.Clamp(y,
+            4 - vividPaletteBaseTop,
+            Math.Max(4 - vividPaletteBaseTop,
+                editorWorkbench.Bounds.Height - vividPalette.Bounds.Height - vividPaletteBaseTop - 4));
+        eventArgs.Handled = true;
+    }
+
+    private void VividPaletteHeader_PointerReleased(object? sender, PointerReleasedEventArgs eventArgs)
+    {
+        _ = sender;
+        if (!vividPaletteDragging) return;
+        EndVividPaletteDrag();
+        eventArgs.Pointer.Capture(null);
+        eventArgs.Handled = true;
+    }
+
+    private void EndVividPaletteDrag()
+    {
+        if (!vividPaletteDragging) return;
+        vividPaletteDragging = false;
+        ClampFloatingControl(vividPalette, vividPaletteTransform);
+    }
+
+    private void VividPaletteResizeGrip_PointerPressed(object? sender, PointerPressedEventArgs eventArgs)
+    {
+        if (sender is not Control grip ||
+            !eventArgs.GetCurrentPoint(grip).Properties.IsLeftButtonPressed)
+            return;
+        vividPaletteResizing = true;
+        vividPaletteResizeStart = eventArgs.GetPosition(editorWorkbench);
+        vividPaletteResizeStartTransformX = vividPaletteTransform.X;
+        vividPaletteResizeStartWidth = Math.Max(250, vividPaletteScaleHost.Bounds.Width > 0
+            ? vividPaletteScaleHost.Bounds.Width : vividPaletteWidth);
+        vividPaletteResizeStartHeight = Math.Max(120, vividPaletteScaleHost.Bounds.Height > 0
+            ? vividPaletteScaleHost.Bounds.Height : vividPaletteHeight);
+        eventArgs.Pointer.Capture(grip);
+        eventArgs.Handled = true;
+    }
+
+    private void VividPaletteResizeGrip_PointerMoved(object? sender, PointerEventArgs eventArgs)
+    {
+        if (!vividPaletteResizing || sender is not Control grip ||
+            !eventArgs.GetCurrentPoint(grip).Properties.IsLeftButtonPressed)
+            return;
+        var point = eventArgs.GetPosition(editorWorkbench);
+        var size = WindowsQuickEditPaletteResizePolicy.Resolve(
+            vividPaletteResizeStartWidth,
+            vividPaletteResizeStartHeight,
+            point.X - vividPaletteResizeStart.X,
+            point.Y - vividPaletteResizeStart.Y,
+            editorWorkbench.Bounds.Width,
+            editorWorkbench.Bounds.Height);
+        vividPaletteWidth = size.Width;
+        vividPaletteHeight = size.Height;
+        vividPaletteCollapsed = false;
+        vividPaletteTransform.X = vividPaletteResizeStartTransformX + size.Width - vividPaletteResizeStartWidth;
+        vividPaletteBodyControl!.IsVisible = true;
+        vividPaletteCollapseButton.Content = "−";
+        vividPaletteScaleHost.Width = vividPaletteWidth;
+        vividPaletteScaleHost.Height = vividPaletteHeight;
+        eventArgs.Handled = true;
+    }
+
+    private void VividPaletteResizeGrip_PointerReleased(object? sender, PointerReleasedEventArgs eventArgs)
+    {
+        _ = sender;
+        if (!vividPaletteResizing) return;
+        EndVividPaletteResize();
+        eventArgs.Pointer.Capture(null);
+        eventArgs.Handled = true;
+    }
+
+    private void EndVividPaletteResize()
+    {
+        if (!vividPaletteResizing) return;
+        vividPaletteResizing = false;
+        ClampFloatingControl(vividPalette, vividPaletteTransform);
     }
 
     private static Button QuickPaletteButton(
@@ -9270,6 +9589,8 @@ public sealed class MainWindow : PlatformWindow
         AddToolboxItem(itemList, ToolboxSwapOuterInner, "内外对调");
         AddToolboxGroup(itemList, "视图");
         AddToolboxItem(itemList, ToolboxHideBodies, "隐藏面身");
+        AddToolboxGroup(itemList, "RM Free · MalodyV");
+        AddToolboxLaunchItem(itemList, "RmFreeConvert", "就地转为 RM Free →", () => ConvertActiveChartToRmFree());
 
         var listHost = new Border
         {
@@ -9429,6 +9750,1042 @@ public sealed class MainWindow : PlatformWindow
             Foreground = new SolidColorBrush(Color.Parse("#6D7A7F")),
             Margin = new Thickness(5, 6, 0, 2)
         });
+
+    private void AddToolboxLaunchItem(Panel host, string key, string text, Action launch)
+    {
+        var button = new Button
+        {
+            Content = new TextBlock
+            {
+                Text = text,
+                FontSize = 11,
+                FontWeight = FontWeight.SemiBold,
+                Foreground = new SolidColorBrush(Color.Parse("#7DE7A8")),
+                HorizontalAlignment = HorizontalAlignment.Left
+            },
+            Padding = new Thickness(6, 4),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Left,
+            Background = new SolidColorBrush(Color.Parse("#16271F")),
+            BorderThickness = new Thickness(1),
+            BorderBrush = new SolidColorBrush(Color.Parse("#2F5B46")),
+            CornerRadius = new CornerRadius(3),
+            Margin = new Thickness(2, 2, 2, 3)
+        };
+        AutomationProperties.SetAutomationId(button, $"Editor.Toolbox.Item.{key}");
+        ToolTip.SetTip(button, "将当前 Key 谱面就地转换为 MalodyV Slide Free RM（4K/5K/6K），不打开新窗口");
+        button.Click += (_, _) => launch();
+        host.Children.Add(button);
+    }
+
+    /// <summary>
+    /// Title-bar mode switch: Key → RM Free, or RM Free → ordinary Key mode.
+    /// Both directions are one ordinary editor mutation and undoable.
+    /// </summary>
+    private void ToggleRmFreeMode()
+    {
+        var tab = viewModel.ActiveTab;
+        if (tab == null)
+        {
+            viewModel.SetStatus("请先打开一张 4K / 5K / 6K 谱面，再转换模式。");
+            return;
+        }
+        if (tab.Session.Document.IsRmFree)
+            ConvertActiveChartToKeyMode();
+        else
+            ConvertActiveChartToRmFree();
+    }
+
+    /// <summary>
+    /// RM Free → Key: Tap/Flick become ordinary taps, green slides with a
+    /// duration become long notes at their head lane, and horizontal-only
+    /// slides become ordinary taps. One Ctrl+Z returns to RM Free.
+    /// </summary>
+    private void ConvertActiveChartToKeyMode()
+    {
+        var tab = viewModel.ActiveTab;
+        if (tab == null) return;
+        var session = tab.Session;
+        if (!session.Document.IsRmFree)
+        {
+            viewModel.SetStatus("当前谱面已是普通 Key 模式。");
+            RefreshRmModeUi();
+            return;
+        }
+        if (session.IsReadOnly || !session.CanEditNotes || !session.CanEditMetadata)
+        {
+            viewModel.SetStatus("当前谱面为只读或没有编辑 Note / 谱面信息的权限，不能转回 Key 模式。");
+            return;
+        }
+        var beforeSerial = session.ChangeSerial;
+        try
+        {
+            session.Mutate(document => RmFreeEditingService.ConvertToKeyMode(document));
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or NotSupportedException)
+        {
+            viewModel.SetStatus(exception.Message);
+            return;
+        }
+        if (session.ChangeSerial == beforeSerial)
+        {
+            viewModel.SetStatus("转回 Key 模式未生效：当前权限或状态不允许修改谱面。");
+            RefreshRmModeUi();
+            return;
+        }
+        if (timeline.Tool is TimelineTool.RmFlickLeft or TimelineTool.RmFlickRight or TimelineTool.RmSlide)
+            timeline.Tool = TimelineTool.Select;
+        RefreshRmModeUi();
+        UpdateTimelineToolButtons();
+        viewModel.SetStatus("已转回普通 Key 模式：折线 / 滑条→长条（LN），Flick 与 Tap→普通单键；Ctrl+Z 可撤销。");
+        timeline.Focus();
+    }
+
+    /// <summary>
+    /// Native key-editor entry point: converts the active chart in place to
+    /// MalodyV Slide Free RM. The edit is one ordinary EditorSession mutation,
+    /// so Ctrl+Z restores the key chart and the existing Save/Export write it.
+    /// </summary>
+    private void ConvertActiveChartToRmFree()
+    {
+        var tab = viewModel.ActiveTab;
+        if (tab == null)
+        {
+            viewModel.SetStatus("请先打开一张 4K / 5K / 6K 谱面，再转换为 RM Free。");
+            return;
+        }
+        var session = tab.Session;
+        if (session.Document.IsRmFree)
+        {
+            viewModel.SetStatus("当前谱面已是 MalodyV RM Free 模式：可用 左滑 / 右滑 / 折线 工具；保存 .mc 即输出 Slide Free RM（mode 7）。");
+            RefreshRmModeUi();
+            timeline.Focus();
+            return;
+        }
+        if (session.IsReadOnly || !session.CanEditNotes || !session.CanEditMetadata)
+        {
+            viewModel.SetStatus("当前谱面为只读或没有编辑 Note / 谱面信息的权限，不能转换为 RM Free。");
+            return;
+        }
+        var beforeSerial = session.ChangeSerial;
+        try
+        {
+            session.Mutate(document => RmFreeEditingService.ConvertToRmFree(document));
+        }
+        catch (Exception exception) when (exception is NotSupportedException or InvalidOperationException)
+        {
+            viewModel.SetStatus(exception.Message);
+            return;
+        }
+        if (session.ChangeSerial == beforeSerial)
+        {
+            viewModel.SetStatus("转换未生效：当前权限或状态不允许修改谱面。");
+            RefreshRmModeUi();
+            return;
+        }
+        RefreshRmModeUi();
+        UpdateTimelineToolButtons();
+        viewModel.SetStatus("已转换为 MalodyV Slide Free RM：Tap→RM Tap，长条→绿色直滑条；现在可用 左滑 / 右滑 / 折线 工具，Ctrl+Z 可撤销。");
+        timeline.Focus();
+    }
+
+    private bool EnsureRmFreeForTool(TimelineTool tool)
+    {
+        var session = viewModel.ActiveTab?.Session;
+        if (session == null) return false;
+        if (session.Document.IsRmFree) return true;
+        if (tool is not (TimelineTool.RmFlickLeft or TimelineTool.RmFlickRight or TimelineTool.RmSlide)) return true;
+        ConvertActiveChartToRmFree();
+        return session.Document.IsRmFree;
+    }
+
+    /// <summary>
+    /// Converts the selected official notes to one RM note type. If the chart is
+    /// still a key chart, the same call first converts it in place, so selecting
+    /// a Tap and clicking "右滑" performs key→RM conversion plus the type change
+    /// as a single undoable edit.
+    /// </summary>
+    private void ConvertSelectedRmKind(RmNoteKind kind)
+    {
+        var tab = viewModel.ActiveTab;
+        if (tab == null) return;
+        var session = tab.Session;
+        if (!EnsureRmFreeForTool(TimelineTool.RmSlide))
+        {
+            RefreshRmModeUi();
+            UpdateTimelineToolButtons();
+            return;
+        }
+        if (session.IsReadOnly || !session.CanEditNotes)
+        {
+            viewModel.SetStatus("当前谱面或权限不允许转换 Note 类型。");
+            return;
+        }
+        var selectedIds = session.Selection.ToArray();
+        if (selectedIds.Length == 0)
+        {
+            viewModel.SetStatus("请先用选择工具选中要转换的 Note，再点击 RM 类型按钮。");
+            timeline.Focus();
+            return;
+        }
+        var snap = Math.Clamp(session.SnapDivision, 1, 1920);
+        var before = session.ChangeSerial;
+        var converted = 0;
+        session.Mutate(document =>
+        {
+            var ids = selectedIds.ToHashSet();
+            var keyCount = document.KeyCount;
+            foreach (var note in document.Notes.Where(note => ids.Contains(note.Id) && !note.IsDraft))
+            {
+                var x = note.EffectiveRmX(keyCount);
+                note.RmX = x;
+                switch (kind)
+                {
+                    case RmNoteKind.Slide:
+                        if (note.RmKind == RmNoteKind.Slide && note.RmSlidePoints is { Count: > 0 })
+                            break;
+                        var tail = BasicChartEditingService.ApplyRelativeMove(
+                            note.Beat,
+                            new RelativeBeatMove(1, snap));
+                        note.RmKind = RmNoteKind.Slide;
+                        note.EndBeat = tail;
+                        note.RmSlidePoints = [new RmSlidePoint { Beat = RmBeatBridge.ToRmBeat(tail), X = x }];
+                        break;
+                    default:
+                        note.RmKind = kind;
+                        note.RmSlidePoints = null;
+                        note.EndBeat = null;
+                        if (kind is RmNoteKind.FlickLeft or RmNoteKind.FlickRight)
+                            note.RmFlickUnits = Math.Clamp(note.RmFlickUnits <= 0 ? 1 : note.RmFlickUnits, 1, 9);
+                        break;
+                }
+                converted++;
+            }
+        });
+        RefreshRmModeUi();
+        UpdateTimelineToolButtons();
+        if (session.ChangeSerial != before && converted > 0)
+        {
+            var kindLabel = kind switch
+            {
+                RmNoteKind.FlickLeft => "RM 左滑 Flick",
+                RmNoteKind.FlickRight => "RM 右滑 Flick",
+                RmNoteKind.Slide => "绿色 RM 折线/滑条（直滑条）",
+                _ => "RM Tap"
+            };
+            viewModel.SetStatus(AvaloniaLocalizationCatalog.Format("已把 {0} 个 Note 转换为 {1}；Ctrl+Z 可撤销。", converted, kindLabel));
+        }
+        timeline.Focus();
+    }
+
+    /// <summary>Adjusts the selected RM Flick distance in lane units (undoable, 1..keyCount-1).</summary>
+    private void AdjustSelectedRmFlickUnits(int delta)
+    {
+        var tab = viewModel.ActiveTab;
+        if (tab == null || !tab.Session.Document.IsRmFree) return;
+        var session = tab.Session;
+        if (session.IsReadOnly || !session.CanEditNotes)
+        {
+            viewModel.SetStatus("当前谱面或权限不允许修改 Flick 距离。");
+            return;
+        }
+        var ids = session.Selection.ToArray();
+        if (ids.Length == 0)
+        {
+            viewModel.SetStatus("请先用选择工具选中一个 RM Flick，再调整距离。");
+            return;
+        }
+        var keyCount = session.Document.KeyCount;
+        var before = session.ChangeSerial;
+        var changed = 0;
+        var blockedByBoundary = false;
+        session.Mutate(document =>
+        {
+            var selected = ids.ToHashSet();
+            foreach (var note in document.Notes.Where(note =>
+                         selected.Contains(note.Id) && !note.IsDraft &&
+                         note.RmKind is RmNoteKind.FlickLeft or RmNoteKind.FlickRight))
+            {
+                var right = note.RmKind == RmNoteKind.FlickRight;
+                var lane = RmFreeRules.NearestLane(keyCount, note.EffectiveRmX(keyCount));
+                var directionMax = RmFreeRules.MaxFlickUnitsAt(keyCount, lane, right);
+                if (directionMax < 1)
+                {
+                    blockedByBoundary = true;
+                    continue;
+                }
+                var next = Math.Clamp(Math.Clamp(note.RmFlickUnits, 1, directionMax) + delta, 1, directionMax);
+                if (next == note.RmFlickUnits) continue;
+                note.RmFlickUnits = next;
+                changed++;
+            }
+        });
+        RefreshRmInspectorExtras(tab);
+        if (session.ChangeSerial != before && changed > 0)
+        {
+            var current = session.Document.Notes.FirstOrDefault(note =>
+                ids.Contains(note.Id) && note.RmKind is RmNoteKind.FlickLeft or RmNoteKind.FlickRight);
+            viewModel.SetStatus(changed == 1 && current != null
+                ? $"Flick 距离已调整为 {current.RmFlickUnits} 格（不超出轨道边界）· Ctrl+Z 可撤销"
+                : $"已调整 {changed} 个 Flick 的距离（不超出轨道边界）· Ctrl+Z 可撤销");
+        }
+        else if (blockedByBoundary)
+        {
+            viewModel.SetStatus("该 Flick 当前方向已超出轨道边界，无法继续加长；请改成另一方向或缩短。");
+        }
+        else
+        {
+            viewModel.SetStatus("Flick 距离已到边界（1 格到该方向最远轨道）。");
+        }
+        timeline.Focus();
+    }
+
+    /// <summary>Sets one of the three per-polyline Key-sound switches for selected RM slides.</summary>
+    private void SetSelectedRmSlideKeysound(int part, bool value)
+    {
+        var tab = viewModel.ActiveTab;
+        if (tab == null || !tab.Session.Document.IsRmFree) { RefreshRmInspectorExtras(tab); return; }
+        var session = tab.Session;
+        if (session.IsReadOnly || !session.CanEditNotes)
+        {
+            viewModel.SetStatus("当前谱面或权限不允许修改折线 Key 音开关。");
+            RefreshRmInspectorExtras(tab);
+            return;
+        }
+        var ids = session.Selection.ToArray();
+        var before = session.ChangeSerial;
+        var changed = 0;
+        session.Mutate(document =>
+        {
+            var selected = ids.ToHashSet();
+            foreach (var note in document.Notes.Where(note =>
+                         selected.Contains(note.Id) && !note.IsDraft && note.RmKind == RmNoteKind.Slide))
+            {
+                switch (part)
+                {
+                    case 0: note.RmKeysoundHead = value; break;
+                    case 1: note.RmKeysoundMiddle = value; break;
+                    default: note.RmKeysoundTail = value; break;
+                }
+                changed++;
+            }
+        });
+        RefreshRmInspectorExtras(tab);
+        if (session.ChangeSerial != before && changed > 0)
+        {
+            var partLabel = part switch { 0 => "横向头", 1 => "中间", _ => "横向尾" };
+            viewModel.SetStatus($"已{(value ? "开启" : "关闭")} {changed} 条折线的“{partLabel}”Key 音开关 · Ctrl+Z 可撤销");
+        }
+        else if (changed == 0)
+        {
+            viewModel.SetStatus("请先选中一条绿色 RM 折线滑条，再设置折线 Key 音开关。");
+        }
+    }
+
+    /// <summary>Refreshes the Flick distance and slide Key-sound controls from the active selection.</summary>
+    private void RefreshRmInspectorExtras(DesktopChartTab? tab)
+    {
+        if (rmKeysoundHeadToggle == null || rmKeysoundMiddleToggle == null || rmKeysoundTailToggle == null ||
+            rmFlickDistanceText == null || rmFlickDistanceMinusButton == null || rmFlickDistancePlusButton == null ||
+            rmWaypointEditHint == null)
+            return;
+        rmInspectorSwitchesUpdating = true;
+        try
+        {
+            ChartNote? only = null;
+            if (tab != null && tab.Session.Document.IsRmFree && tab.Session.Selection.Count == 1)
+            {
+                var id = tab.Session.Selection.First();
+                only = tab.Session.Document.Notes.FirstOrDefault(note => note.Id == id && !note.IsDraft);
+            }
+            var isSlide = only is { RmKind: RmNoteKind.Slide, RmSlidePoints.Count: > 0 };
+            ApplyRmKeysoundToggle(rmKeysoundHeadToggle, isSlide && only!.RmKeysoundHead, isSlide);
+            ApplyRmKeysoundToggle(rmKeysoundMiddleToggle, isSlide && only!.RmKeysoundMiddle, isSlide);
+            ApplyRmKeysoundToggle(rmKeysoundTailToggle, isSlide && only!.RmKeysoundTail, isSlide);
+            rmWaypointEditHint.IsVisible = isSlide;
+
+            var isFlick = only?.RmKind is RmNoteKind.FlickLeft or RmNoteKind.FlickRight;
+            var keyCount = tab?.Session.Document.KeyCount ?? 4;
+            var maxUnits = 0;
+            if (isFlick)
+            {
+                var right = only!.RmKind == RmNoteKind.FlickRight;
+                var lane = RmFreeRules.NearestLane(keyCount, only.EffectiveRmX(keyCount));
+                maxUnits = RmFreeRules.MaxFlickUnitsAt(keyCount, lane, right);
+            }
+            var outOfBounds = isFlick && maxUnits < 1;
+            rmFlickDistanceText.Text = !isFlick ? "—" : outOfBounds ? "超界" : $"{only!.RmFlickUnits} 格";
+            rmFlickDistanceText.Foreground = isFlick
+                ? new SolidColorBrush(Color.Parse(outOfBounds ? "#FF8C8C" : "#B8F5CE"))
+                : new SolidColorBrush(Color.Parse("#6D777C"));
+            rmFlickDistanceMinusButton.IsEnabled = isFlick && !outOfBounds;
+            rmFlickDistancePlusButton.IsEnabled = isFlick && !outOfBounds && only!.RmFlickUnits < maxUnits;
+            ToolTip.SetTip(rmFlickDistanceMinusButton, isFlick
+                ? (outOfBounds
+                    ? "该 Flick 当前方向超出轨道边界，请先改为另一方向"
+                    : $"减少 Flick 距离（当前 {only!.RmFlickUnits} 格，最小 1 格）")
+                : "选中一个 RM Flick 后可调整距离");
+            ToolTip.SetTip(rmFlickDistancePlusButton, isFlick
+                ? (outOfBounds
+                    ? "该 Flick 当前方向超出轨道边界，请先改为另一方向"
+                    : $"增加 Flick 距离（当前 {only!.RmFlickUnits} 格，该方向最大 {maxUnits} 格）")
+                : "选中一个 RM Flick 后可调整距离");
+            AutomationProperties.SetHelpText(rmFlickDistanceText, isFlick
+                ? (outOfBounds
+                    ? $"Flick 方向超出轨道边界，方向{(only!.RmKind == RmNoteKind.FlickRight ? "右" : "左")}"
+                    : $"Flick 距离 {only!.RmFlickUnits} 格，方向{(only.RmKind == RmNoteKind.FlickRight ? "右" : "左")}，该方向最大 {maxUnits} 格")
+                : "未选中 RM Flick");
+        }
+        finally
+        {
+            rmInspectorSwitchesUpdating = false;
+        }
+    }
+
+    private static void ApplyRmKeysoundToggle(Button toggle, bool enabledValue, bool enabled)
+    {
+        toggle.IsEnabled = enabled;
+        var on = enabled && enabledValue;
+        toggle.Content = (on ? "● " : "○ ") + (toggle.Tag as string ?? "");
+        toggle.Foreground = new SolidColorBrush(Color.Parse(on ? "#B8F5CE" : "#8B969A"));
+        toggle.Background = new SolidColorBrush(Color.Parse(on ? "#2B4F3D" : "#1B1F22"));
+        toggle.BorderBrush = new SolidColorBrush(Color.Parse(on ? "#5F9E7D" : "#323A3E"));
+        toggle.BorderThickness = new Thickness(1);
+        toggle.CornerRadius = new CornerRadius(3);
+        toggle.Opacity = enabled ? 1 : 0.55;
+    }
+
+    /// <summary>
+    /// Direct native export for the active RM Free chart: writes a Malody full
+    /// package (.mcz with the mode-7 .mc, audio and background) through the normal
+    /// export pipeline, so the result imports straight into Malody V.
+    /// </summary>
+    private async Task ExportRmFreeMczAsync()
+    {
+        var tab = viewModel.ActiveTab;
+        if (tab == null) return;
+        if (!tab.Session.Document.IsRmFree)
+        {
+            viewModel.SetStatus("当前谱面不是 RM Free 模式：请先点击“转为 RM Free”。");
+            return;
+        }
+        if (!TryApplyPendingMetadataEditor(tab, enforceCommunityRules: false)) return;
+        IStorageFolder? start = null;
+        var sourceDirectory = Path.GetDirectoryName(tab.SourcePath);
+        if (!string.IsNullOrWhiteSpace(sourceDirectory) && Directory.Exists(sourceDirectory))
+            start = await StorageProvider.TryGetFolderFromPathAsync(sourceDirectory);
+        var suggestedName = ChartExportFileNamePolicy.SuggestedFileName(tab.Session.Document, ".mcz");
+        if (string.IsNullOrWhiteSpace(suggestedName)) suggestedName = "RM Free Chart.mcz";
+        var mczType = new FilePickerFileType("MalodyV RM Free 谱包") { Patterns = ["*.mcz"] };
+        IStorageFile? destination;
+        try
+        {
+            destination = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+            {
+                Title = "导出 MalodyV Slide Free RM 谱包（.mcz）",
+                SuggestedFileName = suggestedName,
+                SuggestedStartLocation = start,
+                DefaultExtension = "mcz",
+                FileTypeChoices = [mczType],
+                SuggestedFileType = mczType,
+                ShowOverwritePrompt = true
+            });
+        }
+        catch (Exception exception)
+        {
+            viewModel.SetStatus("无法打开保存对话框：" + exception.Message);
+            return;
+        }
+        var path = destination?.TryGetLocalPath();
+        if (string.IsNullOrWhiteSpace(path)) return;
+        if (!path.EndsWith(".mcz", StringComparison.OrdinalIgnoreCase)) path += ".mcz";
+        var options = new ChartExportOptions(
+            ChartExportFormat.Malody,
+            ChartExportMode.FullPackage,
+            PreservePitch: false,
+            Rate: 1,
+            MinimumRate: 1,
+            MaximumRate: 1,
+            RateStep: 0.1);
+        try
+        {
+            var progress = new Progress<ChartExportProgress>(value =>
+                viewModel.SetStatus($"{value.Stage}  {value.Completed}/{value.Total}"));
+            var result = await viewModel.ExportChartAsync(tab.Id, path, options, progress);
+            viewModel.SetStatus("已导出 RM Free MCZ：" + result.DestinationPath);
+            WindowsNativeMessageBox.Show(this, new WindowsNativeMessageBoxRequest(
+                "已导出 MalodyV Slide Free RM 谱包：\n\n" + result.DestinationPath +
+                "\n\n导入 Malody V 后，可在 Slide 模式（Free RM）中继续用 RM 插件编辑与游玩。\n" +
+                "再次把 .mcz / .mc 导入 LumaChart，可继续在原生编辑页调整。",
+                "导出 RM MCZ",
+                WindowsNativeMessageBoxIcon.Information));
+        }
+        catch (Exception exception)
+        {
+            viewModel.SetStatus("导出 RM MCZ 失败：" + exception.Message);
+            WindowsNativeMessageBox.Show(this, new WindowsNativeMessageBoxRequest(
+                "导出 RM MCZ 失败：\n\n" + exception.Message,
+                "导出 RM MCZ",
+                WindowsNativeMessageBoxIcon.Warning));
+        }
+    }
+
+    private void RefreshRmModeUi()
+    {
+        RefreshVividModeUi();
+        if (rmConvertButton == null) return;
+        var document = viewModel.ActiveTab?.Session.Document;
+        var active = document?.IsRmFree == true;
+        // Hide the RM option on the empty home/library page and in 4KSP mode.
+        rmConvertButton.IsVisible = document != null && !document.IsVivid4Ksp &&
+                                    (active || document.KeyCount is 4 or 5 or 6);
+        rmConvertButton.IsEnabled = rmConvertButton.IsVisible;
+        if (rmExportButton != null)
+        {
+            rmExportButton.IsVisible = active;
+            rmExportButton.IsEnabled = active;
+        }
+        rmConvertButton.Content = active ? "转回 Key 模式" : "转为 RM Free";
+        rmConvertButton.Foreground = active
+            ? new SolidColorBrush(Color.Parse("#06140E"))
+            : new SolidColorBrush(Color.Parse("#7DE7A8"));
+        rmConvertButton.Background = active
+            ? new SolidColorBrush(Color.Parse("#58DD94"))
+            : new SolidColorBrush(Color.Parse("#22272A"));
+        rmConvertButton.BorderBrush = active
+            ? new SolidColorBrush(Color.Parse("#8BF0B7"))
+            : document != null && document.KeyCount is 4 or 5 or 6
+                ? new SolidColorBrush(Color.Parse("#3A4246"))
+                : new SolidColorBrush(Color.Parse("#6A5230"));
+        ToolTip.SetTip(rmConvertButton, active
+            ? "当前是 MalodyV Slide Free RM 模式。点击转回普通 Key 模式：折线/滑条→长条（LN），Flick/Tap→普通单键，Ctrl+Z 可撤销；要导出 MalodyV 请用右侧“导出 RM MCZ”"
+            : "将当前 Key 谱面就地转换为 MalodyV Slide Free RM（4K/5K/6K）；已有 Tap 保留，长条变为绿色直滑条，Ctrl+Z 可撤销");
+    }
+
+    private void RefreshVividModeUi()
+    {
+        if (vividConvertButton == null) return;
+        var activeTab = viewModel.ActiveTab;
+        var document = activeTab?.Session.Document;
+        var active = document?.IsVivid4Ksp == true;
+        var canConvert = document != null && !document.IsRmFree && !active && document.KeyCount == 4;
+        // Conversion is one-way: once 4KSP is active there is no exit button.
+        vividConvertButton.IsVisible = canConvert;
+        vividConvertButton.IsEnabled = canConvert;
+        if (vividExportButton != null)
+        {
+            vividExportButton.IsVisible = active;
+            vividExportButton.IsEnabled = active;
+        }
+        if (vividNotePickerButton != null)
+        {
+            vividNotePickerButton.IsVisible = active;
+            vividNotePickerButton.IsEnabled = active;
+            if (active)
+                vividNotePickerButton.Content = "4KSP 音符 · " + timeline.VividPlacementStyle.Normalized().Label;
+        }
+        vividConvertButton.Content = "转为 4KSP";
+        vividConvertButton.Foreground = new SolidColorBrush(Color.Parse("#FFB8D9"));
+        vividConvertButton.Background = new SolidColorBrush(Color.Parse("#22272A"));
+        vividConvertButton.BorderBrush = new SolidColorBrush(Color.Parse("#4A3943"));
+        // Built-in floating 4KSP note palette: visible automatically while the
+        // active document is 4KSP; never creates a separate OS window.
+        vividPalette.IsVisible = active;
+        if (vividPaletteBodyControl != null)
+        {
+            if (active)
+            {
+                vividPaletteBodyControl.SetCanConvert(activeTab?.Session.Selection.Count > 0);
+                ApplyVividPaletteLayout();
+            }
+        }
+        if (vividInspectorPanel != null)
+            vividInspectorPanel.IsVisible = false;
+    }
+
+    /// <summary>Native 4KSP mode switch: Key (4K) → vivid/stasis, or back to ordinary Key.</summary>
+    private async Task ToggleVivid4KspMode()
+    {
+        var tab = viewModel.ActiveTab;
+        if (tab == null)
+        {
+            viewModel.SetStatus("请先打开一张 4K 谱面，再转换为 4KSP。");
+            return;
+        }
+        var session = tab.Session;
+        var document = session.Document;
+        if (document.IsVivid4Ksp)
+        {
+            viewModel.SetStatus("当前已是 4KSP 模式（转换为单向操作，不可退回 Key）。");
+            return;
+        }
+        if (document.IsRmFree)
+        {
+            viewModel.SetStatus("当前是 RM Free 模式：请先转回 Key 模式，再转换为 4KSP（4KSP 仅支持 4 键）。");
+            return;
+        }
+        if (document.KeyCount != 4)
+        {
+            viewModel.SetStatus("4KSP（vivid/stasis）仅支持 4 键谱面：请先把键数改为 4。");
+            return;
+        }
+        if (session.IsReadOnly || !session.CanEditNotes)
+        {
+            viewModel.SetStatus("当前谱面为只读或没有编辑 Note 的权限。");
+            return;
+        }
+        var warning = new VividConvertWarningDialog(displayScaleSettings.UiScale, displayScaleSettings.FontScale);
+        bool confirmed;
+        try
+        {
+            confirmed = await warning.ShowDialog<bool>(this);
+        }
+        catch (Exception exception)
+        {
+            viewModel.SetStatus("打开 4KSP 转换警告失败：" + exception.Message);
+            return;
+        }
+        if (!confirmed)
+        {
+            viewModel.SetStatus("已取消转为 4KSP（谱面未改动）。");
+            return;
+        }
+        var before = session.ChangeSerial;
+        session.Mutate(doc =>
+        {
+            foreach (var note in doc.Notes.Where(n => !n.IsDraft))
+            {
+                if (note.RmKind.HasValue)
+                {
+                    note.RmKind = null;
+                    note.RmX = -1;
+                    note.RmSlidePoints = null;
+                }
+                var hadEnd = note.EndBeat.HasValue;
+                note.VividType = hadEnd ? 2 : 0;
+                note.VividWidth = 1;
+                note.VividStrict = false;
+                note.VividMine = false;
+                note.VividColor = null;
+            }
+            doc.IsVivid4Ksp = true;
+            doc.KeyCount = 4;
+            doc.Vivid = VividChartData.CreateDefault(doc);
+        });
+        if (session.ChangeSerial != before)
+        {
+            // The conversion is one-way by design: drop pre-conversion history
+            // so Ctrl+Z cannot undo the decision the warning asked to back up.
+            session.ClearHistory();
+            timeline.VividPlacementStyle = VividNoteStyle.Default;
+            viewModel.SetStatus("已转为 4KSP 模式（不可恢复）；4KSP 音符面板已在编辑器内自动打开，可拖动标题栏、调整大小或折叠");
+            RefreshRmModeUi();
+            timeline.InvalidateVisual();
+        }
+    }
+
+    /// <summary>Title-bar shortcut: ensure the built-in 4KSP note palette is shown and expanded.</summary>
+    private void ShowVividNotePicker()
+    {
+        var tab = viewModel.ActiveTab;
+        if (tab == null) return;
+        if (!tab.Session.Document.IsVivid4Ksp)
+        {
+            viewModel.SetStatus("4KSP 音符面板只在 4KSP 模式下显示。");
+            return;
+        }
+        vividPalette.IsVisible = true;
+        vividPaletteCollapsed = false;
+        vividPaletteBodyControl?.SetSelectedStyle(timeline.VividPlacementStyle);
+        vividPaletteBodyControl?.SetCanConvert(tab.Session.Selection.Count > 0);
+        ApplyVividPaletteLayout();
+    }
+
+    private void SyncVividPaletteFromBackgroundSelection()
+    {
+        var tab = viewModel.ActiveTab;
+        var palette = vividPaletteBodyControl;
+        if (tab == null || palette == null || !tab.Session.Document.IsVivid4Ksp ||
+            tab.Session.Selection.Count == 0) return;
+        var note = tab.Session.Document.Notes.FirstOrDefault(n =>
+            tab.Session.Selection.Contains(n.Id) && !n.IsDraft && n.VividBackground);
+        if (note == null) return;
+        if (note.BgNodes is not { Count: >= 2 })
+        {
+            note.BgNodes =
+            [
+                new VividBgNode { Beat = note.Beat.Value, X = note.BgStartX, Width = note.BgStartWidth, CurveAfter = note.BgCurveBefore },
+                new VividBgNode { Beat = (note.EndBeat ?? note.Beat).Value, X = note.BgEndX, Width = note.BgEndWidth, CurveAfter = note.BgCurveAfter }
+            ];
+        }
+        var nodes = note.BgNodes.OrderBy(n => n.Beat).ToList();
+        var current = timeline.VividPlacementStyle.Normalized();
+        var index = Math.Clamp(current.BgNode, 0, nodes.Count - 1);
+        var target = nodes[index];
+        var synced = (current with
+        {
+            Kind = 10,
+            BgNode = index,
+            BgCenterX = target.X,
+            BgWidth = target.Width,
+            BgAfterCurve = target.CurveAfter,
+            BgBeforeCurve = index > 0 ? nodes[index - 1].CurveAfter : 0,
+            BgFreeBounds = note.BgFreeBounds,
+            Color = note.VividColor,
+            Opacity = note.VividOpacity,
+            PlaySound = note.VividPlaySound
+        }).Normalized();
+        timeline.VividPlacementStyle = synced;
+        palette.SetSelectedStyle(synced);
+    }
+
+    private void OnVividStyleRequested(VividNoteStyle requested, bool convertSelection)
+    {
+        var tab = viewModel.ActiveTab;
+        if (tab == null || !tab.Session.Document.IsVivid4Ksp) return;
+        var style = requested.Normalized();
+        var oldStyle = timeline.VividPlacementStyle.Normalized();
+        timeline.VividPlacementStyle = style;
+        if (!convertSelection && style.Kind == 10 && oldStyle.BgNode != style.BgNode &&
+            tab.Session.Selection.Count > 0)
+        {
+            // Switching the edited node loads that node's saved values into the
+            // panel instead of carrying the previous node's center/width/curve.
+            SyncVividPaletteFromBackgroundSelection();
+            RefreshVividModeUi();
+            return;
+        }
+        if (!convertSelection && style.Kind == 0 && oldStyle.SideColor != style.SideColor &&
+            tab.Session.Selection.Count > 0 && tab.Session.CanEditNotes && !tab.Session.IsReadOnly)
+        {
+            // The left/right coloring switch also updates every selected
+            // already-placed ordinary single note immediately.
+            var selectedIds = tab.Session.Selection.ToArray();
+            tab.Session.Mutate(document =>
+            {
+                foreach (var note in document.Notes.Where(n => selectedIds.Contains(n.Id) && !n.IsDraft &&
+                                                               VividNoteStyle.FromNote(n).Kind == 0))
+                    note.VividSideColor = style.SideColor;
+            });
+        }
+        if (!convertSelection && style.Kind == 10 && tab.Session.Selection.Count > 0 &&
+            tab.Session.CanEditNotes && !tab.Session.IsReadOnly &&
+            (Math.Abs(oldStyle.BgCenterX - style.BgCenterX) > 1e-9 ||
+             Math.Abs(oldStyle.BgWidth - style.BgWidth) > 1e-9 ||
+             oldStyle.BgAfterCurve != style.BgAfterCurve ||
+             oldStyle.BgFreeBounds != style.BgFreeBounds))
+        {
+            // Node position/width/curve edits in the shape system apply to the
+            // selected background decorations immediately.
+            var selectedIds = tab.Session.Selection.ToArray();
+            var node = style.BgNode;
+            var center = style.BgCenterX;
+            var width = style.BgWidth;
+            tab.Session.Mutate(document =>
+            {
+                foreach (var note in document.Notes.Where(n => selectedIds.Contains(n.Id) && !n.IsDraft && n.VividBackground))
+                {
+                    note.BgFreeBounds = style.BgFreeBounds;
+                    note.BgCurveAfter = style.BgAfterCurve;
+                    if (note.BgNodes is not { Count: >= 2 })
+                    {
+                        note.BgNodes =
+                        [
+                            new VividBgNode { Beat = note.Beat.Value, X = note.BgStartX, Width = note.BgStartWidth, CurveAfter = note.BgCurveBefore },
+                            new VividBgNode { Beat = (note.EndBeat ?? note.Beat).Value, X = note.BgEndX, Width = note.BgEndWidth, CurveAfter = note.BgCurveAfter }
+                        ];
+                    }
+                    var nodes = note.BgNodes.OrderBy(n => n.Beat).ToList();
+                    var targetIndex = Math.Clamp(node, 0, nodes.Count - 1);
+                    var target = nodes[targetIndex];
+                    target.X = center;
+                    target.Width = width;
+                    target.CurveAfter = style.BgAfterCurve;
+                    note.BgNodes = nodes;
+                    note.BgCurveBefore = nodes[0].CurveAfter;
+                    note.BgCurveAfter = nodes[^1].CurveAfter;
+                    note.BgStartX = nodes[0].X; note.BgStartWidth = nodes[0].Width;
+                    note.BgEndX = nodes[^1].X; note.BgEndWidth = nodes[^1].Width;
+                    note.BgStartWidth = Math.Min(note.BgStartWidth, style.BgFreeBounds ? 4 : 1);
+                }
+            });
+        }
+
+        if (!convertSelection && style.Kind == 10 && oldStyle.PlaySound != style.PlaySound &&
+            tab.Session.CanEditNotes && !tab.Session.IsReadOnly)
+        {
+            // Global background Key-sound switch: applies to every background
+            // decoration already in the chart, not just the current brush.
+            tab.Session.Mutate(document =>
+            {
+                foreach (var note in document.Notes.Where(n => !n.IsDraft && n.VividBackground))
+                    note.VividPlaySound = style.PlaySound;
+            });
+            viewModel.SetStatus(style.PlaySound
+                ? "已开启所有背景装饰的 Key 音"
+                : "已关闭所有背景装饰的 Key 音（含已放置的背景）");
+        }
+        if (convertSelection)
+        {
+            ApplyVividStyleToSelection(style);
+        }
+        else
+        {
+            if (style.Kind == 10)
+            {
+                // Keep the just-edited node values visible in the panel even if
+                // an intermediate document change refreshed selection state.
+                timeline.VividPlacementStyle = style;
+                vividPaletteBodyControl?.SetSelectedStyle(style);
+            }
+            viewModel.SetStatus($"4KSP 当前画笔已设为：{style.Label} · note宽 {style.Width}；用单键/长键工具放置");
+        }
+        RefreshVividModeUi();
+    }
+
+    private void ApplyVividBackgroundShapePreset(double startX, double endX, double startWidth, double endWidth, int before, int after)
+    {
+        var tab = viewModel.ActiveTab;
+        if (tab == null || !tab.Session.Document.IsVivid4Ksp) return;
+        var session = tab.Session;
+        if (session.IsReadOnly || !session.CanEditNotes)
+        {
+            viewModel.SetStatus("当前谱面或权限不允许编辑背景装饰形状。");
+            return;
+        }
+        var ids = session.Selection.ToArray();
+        if (ids.Length == 0)
+        {
+            viewModel.SetStatus("请先选中一个或多个背景装饰 Note，再应用形状。");
+            return;
+        }
+        session.Mutate(document =>
+        {
+            foreach (var note in document.Notes.Where(n => ids.Contains(n.Id) && !n.IsDraft && n.VividBackground))
+            {
+                var firstBeat = note.Beat.Value;
+                var lastBeat = (note.EndBeat ?? note.Beat).Value;
+                note.BgNodes =
+                [
+                    new VividBgNode { Beat = firstBeat, X = startX, Width = startWidth, CurveAfter = before },
+                    new VividBgNode { Beat = lastBeat, X = endX, Width = endWidth, CurveAfter = after }
+                ];
+                note.BgStartX = startX; note.BgEndX = endX;
+                note.BgStartWidth = startWidth; note.BgEndWidth = endWidth;
+                note.BgCurveBefore = before; note.BgCurveAfter = after;
+            }
+        });
+        viewModel.SetStatus("已应用背景形状预设（可按 Ctrl+Z 撤销）");
+        RefreshVividModeUi();
+        timeline.InvalidateVisual();
+    }
+
+    private void ApplyVividStyleToSelection(VividNoteStyle requestedStyle)
+    {
+        var tab = viewModel.ActiveTab;
+        if (tab == null) return;
+        var session = tab.Session;
+        if (!session.Document.IsVivid4Ksp)
+        {
+            viewModel.SetStatus("当前谱面不是 4KSP 模式。");
+            return;
+        }
+        if (session.IsReadOnly || !session.CanEditNotes)
+        {
+            viewModel.SetStatus("当前谱面或权限不允许修改 4KSP Note 类型。");
+            return;
+        }
+        var ids = session.Selection.ToArray();
+        if (ids.Length == 0)
+        {
+            viewModel.SetStatus("没有选中 Note：已把样式设为当前画笔；选中后再用“转换选中 Note”。");
+            return;
+        }
+        var style = requestedStyle.Normalized();
+        var before = session.ChangeSerial;
+        session.Mutate(document =>
+        {
+            foreach (var note in document.Notes.Where(n => ids.Contains(n.Id) && !n.IsDraft))
+            {
+                note.VividType = style.Kind;
+                note.VividWidth = style.Width;
+                note.VividStrict = style.Strict;
+                note.VividMine = style.Mine;
+                note.VividColor = style.Color;
+                note.VividSideColor = style.SideColor;
+                note.VividPlaySound = style.PlaySound;
+                note.VividOpacity = style.Opacity;
+                note.VividDirection = style.Direction;
+                note.VividAngle = style.Angle;
+                note.VividCurve = style.Curve;
+                note.VividFlickGlobalColor = style.FlickGlobalColor;
+                note.VividShowExLabel = style.ShowExLabel;
+                note.VividAngle = 0;
+                note.VividCurve = 0;
+                if (style.Kind == 10)
+                {
+                    note.BgFreeBounds = style.BgFreeBounds;
+                    if (note.BgNodes is not { Count: >= 2 })
+                    {
+                        note.BgNodes =
+                        [
+                            new VividBgNode { Beat = note.Beat.Value, X = double.IsFinite(note.BgStartX) ? note.BgStartX : style.BgCenterX, Width = double.IsFinite(note.BgStartWidth) ? note.BgStartWidth : style.BgWidth, CurveAfter = style.BgBeforeCurve },
+                            new VividBgNode { Beat = (note.EndBeat ?? note.Beat).Value, X = double.IsFinite(note.BgEndX) ? note.BgEndX : style.BgCenterX, Width = double.IsFinite(note.BgEndWidth) ? note.BgEndWidth : style.BgWidth, CurveAfter = style.BgAfterCurve }
+                        ];
+                    }
+                    var orderedNodes = note.BgNodes.OrderBy(n => n.Beat).ToList();
+                    var targetNode = orderedNodes[Math.Clamp(style.BgNode, 0, orderedNodes.Count - 1)];
+                    targetNode.X = style.BgCenterX;
+                    targetNode.Width = style.BgWidth;
+                    targetNode.CurveAfter = style.BgAfterCurve;
+                    note.BgNodes = orderedNodes;
+                    note.BgCurveBefore = orderedNodes[0].CurveAfter;
+                    note.BgCurveAfter = orderedNodes[^1].CurveAfter;
+                }
+                if (style.Kind is 2 or 10 or 11)
+                {
+                    if (!note.EndBeat.HasValue || note.EndBeat.Value.CompareTo(note.Beat) <= 0)
+                        note.EndBeat = BasicChartEditingService.ApplyRelativeMove(
+                            note.Beat,
+                            new RelativeBeatMove(1, Math.Clamp(session.SnapDivision, 1, 1920)));
+                }
+                else
+                {
+                    note.EndBeat = null;
+                }
+                note.Lane = Math.Clamp(note.Lane, 0, 4 - style.Width);
+            }
+        });
+        if (session.ChangeSerial != before)
+        {
+            viewModel.SetStatus($"已将 {ids.Length} 个 Note 转为：{style.Label}（note宽 {style.Width}）· Ctrl+Z 可撤销");
+            RefreshVividModeUi();
+            timeline.InvalidateVisual();
+        }
+    }
+
+    /// <summary>Converts the selected 4KSP notes to the requested vivid .vsc note type.</summary>
+    private void ConvertSelectedVividType(int vividType)
+    {
+        var tab = viewModel.ActiveTab;
+        if (tab == null) return;
+        var session = tab.Session;
+        if (!session.Document.IsVivid4Ksp)
+        {
+            viewModel.SetStatus("请先点击“转为 4KSP”，再设置 4KSP 音符类型。");
+            return;
+        }
+        if (session.IsReadOnly || !session.CanEditNotes)
+        {
+            viewModel.SetStatus("当前谱面或权限不允许修改 4KSP Note 类型。");
+            return;
+        }
+        var ids = session.Selection.ToArray();
+        if (ids.Length == 0)
+        {
+            viewModel.SetStatus("请先用选择工具选中要转换的 Note，再点击 4KSP 类型按钮。");
+            return;
+        }
+        var before = session.ChangeSerial;
+        var wide = vividType is 1 or 6 or 7 or 8;
+        session.Mutate(doc =>
+        {
+            foreach (var note in doc.Notes.Where(n => ids.Contains(n.Id) && !n.IsDraft))
+            {
+                if (note.Lane is < 0 or > 3) note.Lane = Math.Clamp(note.Lane, 0, 3);
+                note.VividType = vividType;
+                if (vividType == 2)
+                {
+                    if (!note.EndBeat.HasValue || note.EndBeat.Value.CompareTo(note.Beat) <= 0)
+                        note.EndBeat = BasicChartEditingService.ApplyRelativeMove(
+                            note.Beat,
+                            new RelativeBeatMove(1, Math.Clamp(session.SnapDivision, 1, 1920)));
+                }
+                else
+                {
+                    note.EndBeat = null;
+                }
+                if (wide && note.Lane > 2) note.Lane = 2;
+            }
+        });
+        if (session.ChangeSerial != before)
+        {
+            var label = vividType switch
+            {
+                1 => "宽键 (type 1)",
+                2 => "长条 (type 2)",
+                6 => "Bumper (type 6)",
+                7 => "宽 Bumper (type 7)",
+                8 => "S 键 (type 8)",
+                _ => "普通键 (type 0)"
+            };
+            viewModel.SetStatus($"已将 {ids.Length} 个 Note 转为 {label} · Ctrl+Z 可撤销");
+            RefreshRmModeUi();
+            RefreshRmInspectorExtras(tab);
+            timeline.InvalidateVisual();
+        }
+    }
+
+    private async Task ExportVividMczAsync()
+    {
+        var tab = viewModel.ActiveTab;
+        if (tab == null) return;
+        if (!tab.Session.Document.IsVivid4Ksp)
+        {
+            viewModel.SetStatus("当前谱面不是 4KSP 模式：请先点击“转为 4KSP”。");
+            return;
+        }
+        if (!TryApplyPendingMetadataEditor(tab, enforceCommunityRules: false)) return;
+        IStorageFolder? start = null;
+        var sourceDirectory = Path.GetDirectoryName(tab.SourcePath);
+        if (!string.IsNullOrWhiteSpace(sourceDirectory) && Directory.Exists(sourceDirectory))
+            start = await StorageProvider.TryGetFolderFromPathAsync(sourceDirectory);
+        var suggestedName = ChartExportFileNamePolicy.SuggestedFileName(tab.Session.Document, ".mcz");
+        if (string.IsNullOrWhiteSpace(suggestedName)) suggestedName = "4KSP Chart.mcz";
+        var mczType = new FilePickerFileType("MalodyV 4KSP (vivid/stasis) 谱包") { Patterns = ["*.mcz"] };
+        IStorageFile? destination;
+        try
+        {
+            destination = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+            {
+                Title = "导出 MalodyV 4KSP 谱包（.mcz）",
+                SuggestedFileName = suggestedName,
+                SuggestedStartLocation = start,
+                DefaultExtension = "mcz",
+                FileTypeChoices = [mczType],
+                SuggestedFileType = mczType,
+                ShowOverwritePrompt = true
+            });
+        }
+        catch (Exception exception)
+        {
+            viewModel.SetStatus("无法打开保存对话框：" + exception.Message);
+            return;
+        }
+        var path = destination?.TryGetLocalPath();
+        if (string.IsNullOrWhiteSpace(path)) return;
+        if (!path.EndsWith(".mcz", StringComparison.OrdinalIgnoreCase)) path += ".mcz";
+        try
+        {
+            var snapshot = tab.Session.Document.Clone();
+            await Task.Run(() => VividChartSerializer.ExportMcz(snapshot, path));
+            viewModel.SetStatus("已导出 4KSP (vivid/stasis) MCZ：" + path);
+            WindowsNativeMessageBox.Show(this, new WindowsNativeMessageBoxRequest(
+                "已导出 MalodyV 4KSP 谱包：\n\n" + path +
+                "\n\n包内含 vivid/stasis .vsc 谱面、.vsm（SV / 特效 / 故事板）及歌曲与封面。\n" +
+                "导入 Malody V 的 4KSP 入口即可游玩；在 LumaChart 中重新导入该 .mcz 可继续编辑。",
+                "导出 4KSP MCZ",
+                WindowsNativeMessageBoxIcon.Information));
+        }
+        catch (Exception exception)
+        {
+            viewModel.SetStatus("导出 4KSP MCZ 失败：" + exception.Message);
+            WindowsNativeMessageBox.Show(this, new WindowsNativeMessageBoxRequest(
+                "导出 4KSP MCZ 失败：\n\n" + exception.Message,
+                "导出 4KSP MCZ",
+                WindowsNativeMessageBoxIcon.Warning));
+        }
+    }
 
     private void AddToolboxItem(Panel host, string key, string text)
     {
@@ -10113,6 +11470,11 @@ public sealed class MainWindow : PlatformWindow
                 TimelineTool.Tap => "ToolTap",
                 TimelineTool.Hold => "ToolHold",
                 TimelineTool.Erase => "ToolErase",
+                TimelineTool.RmFlickLeft => "RmToolFlickLeft",
+                TimelineTool.RmFlickRight => "RmToolFlickRight",
+                TimelineTool.RmSlide => "RmToolSlide",
+                TimelineTool.VividBackgroundEdit => "ToolVividBackgroundEdit",
+                TimelineTool.VividBackgroundNodeCreate => "ToolVividBackgroundNodeCreate",
                 _ => throw new ArgumentOutOfRangeException(nameof(tool), tool, null)
             },
             AvaloniaLocalizationCatalog.Format("{0}工具", text),
@@ -13562,6 +14924,215 @@ public sealed class MainWindow : PlatformWindow
         actions.Children.Add(noteApplyButton);
         actions.Children.Add(noteDeleteButton);
 
+        // Native RM note-type conversion for the current selection. On a key
+        // chart the first click converts the chart in place, then re-types the
+        // selected notes (Tap / Flick left / Flick right / straight green slide).
+        var rmKindPanel = new WrapPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Margin = new Thickness(0, 12, 0, 0)
+        };
+        rmKindPanel.Children.Add(new TextBlock
+        {
+            Text = "RM 类型",
+            Foreground = new SolidColorBrush(Color.Parse("#9BA2A6")),
+            FontSize = 10,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 4, 0)
+        });
+        foreach (var (kind, label, id) in new[]
+                 {
+                     (RmNoteKind.Tap, "单键", "Tap"),
+                     (RmNoteKind.FlickLeft, "左滑", "FlickLeft"),
+                     (RmNoteKind.FlickRight, "右滑", "FlickRight"),
+                     (RmNoteKind.Slide, "折线/滑条", "Slide")
+                 })
+        {
+            var rmKindButton = new Button
+            {
+                Content = label,
+                FontSize = 11,
+                Padding = new Thickness(8, 4),
+                Margin = new Thickness(0, 0, 5, 4)
+            };
+            ApplyWpfToolButtonStyle(rmKindButton);
+            ToolTip.SetTip(rmKindButton, kind switch
+            {
+                RmNoteKind.FlickLeft => "把选中的 Note 转为 RM 左 Flick（橙色箭头朝左）",
+                RmNoteKind.FlickRight => "把选中的 Note 转为 RM 右 Flick（橙色箭头朝右）",
+                RmNoteKind.Slide => "把选中的 Note 转为绿色 RM 直滑条；已是折线滑条则保持形状",
+                _ => "把选中的 Note 转为 RM Tap（单键）"
+            });
+            AutomationProperties.SetAutomationId(rmKindButton, $"Inspector.Note.RmKind.{id}");
+            var requestedKind = kind;
+            rmKindButton.Click += (_, _) => ConvertSelectedRmKind(requestedKind);
+            rmKindPanel.Children.Add(rmKindButton);
+        }
+
+        // 4KSP (vivid/stasis .vsc) note type conversion for selected notes.
+        vividInspectorPanel = new WrapPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Margin = new Thickness(0, 4, 0, 0),
+            IsVisible = false
+        };
+        vividInspectorPanel.Children.Add(new TextBlock
+        {
+            Text = "4KSP 类型",
+            Foreground = new SolidColorBrush(Color.Parse("#FFB8D9")),
+            FontSize = 10,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 4, 0)
+        });
+        foreach (var (type, label, id) in new[]
+                 {
+                     (0, "普通", "Tap"),
+                     (1, "宽键", "Wide"),
+                     (2, "长条", "Hold"),
+                     (6, "Bumper", "Bumper"),
+                     (7, "宽Bumper", "WideBumper"),
+                     (8, "S", "S")
+                 })
+        {
+            var vividKindButton = new Button
+            {
+                Content = label,
+                FontSize = 11,
+                Padding = new Thickness(8, 4),
+                Margin = new Thickness(0, 0, 5, 4)
+            };
+            ApplyWpfToolButtonStyle(vividKindButton);
+            ToolTip.SetTip(vividKindButton, type switch
+            {
+                1 => "vivid .vsc type 1：占两轨的宽键",
+                2 => "vivid .vsc type 2：长条 / Hold",
+                6 => "vivid .vsc type 6：Bumper",
+                7 => "vivid .vsc type 7：占两轨的宽 Bumper",
+                8 => "vivid .vsc type 8：S 键",
+                _ => "vivid .vsc type 0：普通键"
+            });
+            AutomationProperties.SetAutomationId(vividKindButton, $"Inspector.Note.VividKind.{id}");
+            var requestedType = type;
+            vividKindButton.Click += (_, _) => ConvertSelectedVividType(requestedType);
+            vividInspectorPanel.Children.Add(vividKindButton);
+        }
+
+        // Flick distance (lane units, 1..keyCount-1). Native Flick placement is
+        // a two-click gesture: click position, move/choose direction+distance,
+        // then click again (or Enter); this row also edits a selected Flick.
+        var rmFlickPanel = new WrapPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Margin = new Thickness(0, 4, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        rmFlickPanel.Children.Add(new TextBlock
+        {
+            Text = "Flick 距离",
+            Foreground = new SolidColorBrush(Color.Parse("#9BA2A6")),
+            FontSize = 10,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 5, 0)
+        });
+        rmFlickDistanceMinusButton = new Button
+        {
+            Content = "−",
+            FontSize = 12,
+            Width = 26,
+            Height = 24,
+            Padding = new Thickness(0),
+            Margin = new Thickness(0, 0, 3, 0)
+        };
+        ApplyWpfToolButtonStyle(rmFlickDistanceMinusButton);
+        ToolTip.SetTip(rmFlickDistanceMinusButton, "减少 Flick 距离（1 格起）");
+        AutomationProperties.SetAutomationId(rmFlickDistanceMinusButton, "Inspector.Note.RmFlick.DistanceMinus");
+        rmFlickDistanceMinusButton.Click += (_, _) => AdjustSelectedRmFlickUnits(-1);
+        rmFlickDistanceText = new TextBlock
+        {
+            Text = "—",
+            Width = 52,
+            FontSize = 11,
+            TextAlignment = TextAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Foreground = new SolidColorBrush(Color.Parse("#D6DADB"))
+        };
+        AutomationProperties.SetAutomationId(rmFlickDistanceText, "Inspector.Note.RmFlick.Distance");
+        rmFlickDistancePlusButton = new Button
+        {
+            Content = "＋",
+            FontSize = 12,
+            Width = 26,
+            Height = 24,
+            Padding = new Thickness(0),
+            Margin = new Thickness(3, 0, 5, 0)
+        };
+        ApplyWpfToolButtonStyle(rmFlickDistancePlusButton);
+        ToolTip.SetTip(rmFlickDistancePlusButton, "增加 Flick 距离（最多到最远轨道）");
+        AutomationProperties.SetAutomationId(rmFlickDistancePlusButton, "Inspector.Note.RmFlick.DistancePlus");
+        rmFlickDistancePlusButton.Click += (_, _) => AdjustSelectedRmFlickUnits(1);
+        rmFlickPanel.Children.Add(rmFlickDistanceMinusButton);
+        rmFlickPanel.Children.Add(rmFlickDistanceText);
+        rmFlickPanel.Children.Add(rmFlickDistancePlusButton);
+
+        // Three independent Key-sound switches for a RM polyline: horizontal
+        // head, middle horizontal steps and horizontal tail. They drive the
+        // native editor playback plan and round-trip through ksh/ksm/kst.
+        var rmKeysoundPanel = new WrapPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Margin = new Thickness(0, 8, 0, 0)
+        };
+        rmKeysoundPanel.Children.Add(new TextBlock
+        {
+            Text = "折线 Key 音",
+            Foreground = new SolidColorBrush(Color.Parse("#9BA2A6")),
+            FontSize = 10,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 5, 4)
+        });
+        Button MakeKeysoundToggle(string label, string id, string tip, int part)
+        {
+            // A plain Button styled by ApplyRmKeysoundToggle keeps the checked
+            // state soft green (the stock ToggleButton theme would force blue).
+            var toggle = new Button
+            {
+                Content = "○ " + label,
+                Tag = label,
+                FontSize = 11,
+                Padding = new Thickness(7, 4),
+                Margin = new Thickness(0, 0, 4, 4),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(3)
+            };
+            ToolTip.SetTip(toggle, tip);
+            AutomationProperties.SetAutomationId(toggle, $"Inspector.Note.RmKeysound.{id}");
+            toggle.Click += (_, _) =>
+            {
+                if (rmInspectorSwitchesUpdating) return;
+                var currentlyOn = toggle.Content is string text &&
+                    text.StartsWith("●", StringComparison.Ordinal);
+                SetSelectedRmSlideKeysound(part, !currentlyOn);
+            };
+            rmKeysoundPanel.Children.Add(toggle);
+            return toggle;
+        }
+        rmKeysoundHeadToggle = MakeKeysoundToggle("横向头", "Head",
+            "折线在头拍有横向步时，在头拍播放 Key 音（使用该 Note 的 Key 音文件，未指定时用全局 Key 音）", 0);
+        rmKeysoundMiddleToggle = MakeKeysoundToggle("中间", "Middle",
+            "折线中间的每个横向步都播放 Key 音", 1);
+        rmKeysoundTailToggle = MakeKeysoundToggle("横向尾", "Tail",
+            "折线最后一步是横向步时，在尾拍播放 Key 音", 2);
+        rmWaypointEditHint = new TextBlock
+        {
+            Text = "折点编辑：选中绿色滑条后，点击折点圆点，按 Delete / Backspace 只删除该中间节点，其余路径自动按横平竖直重新连接；Esc 取消选中。",
+            Foreground = new SolidColorBrush(Color.Parse("#8D979C")),
+            FontSize = 10,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 3, 0, 0),
+            IsVisible = false
+        };
+        AutomationProperties.SetAutomationId(rmWaypointEditHint, "Inspector.Note.RmWaypointHint");
+
         return new StackPanel
         {
             Spacing = 0,
@@ -13583,6 +15154,10 @@ public sealed class MainWindow : PlatformWindow
                 laneVolume,
                 TimingField("Key 音文件", soundRow),
                 TimingField("Group（0 为未分组）", noteGroupBox),
+                rmKindPanel,
+                rmFlickPanel,
+                rmKeysoundPanel,
+                rmWaypointEditHint,
                 actions,
                 new Border
                 {
@@ -15946,6 +17521,10 @@ public sealed class MainWindow : PlatformWindow
     // （那是分组预设、批注预设自己的功能）。
     private int timingSubTabIndex;
     private SvTemplatePanel? svTemplatePanel;
+    private FourKspSvPanel? fourKspSvPanel;
+    private FourKspVsmEditor? fourKspVsmEditor;
+    private WildcanyonSvPanel? wildcanyonSvPanel;
+    private int fourKspSvMode;
 
     private Control BuildTimingShell(Control tablePane)
     {
@@ -15962,31 +17541,138 @@ public sealed class MainWindow : PlatformWindow
         AutomationProperties.SetAutomationId(svPane, "Inspector.Timing.SvPane");
         svTemplatePanel = svPane;
 
+        // 4KSPSV：SV 变速（velocity / scrollspeed）编辑栏。
+        var ksvPane = new FourKspSvPanel(
+            () => viewModel.ActiveTab?.Session,
+            () => timeline.CurrentBeat,
+            displayScaleSettings.FontScale,
+            () => timeline.InvalidateVisual());
+        ksvPane.IsVisible = false;
+        AutomationProperties.SetAutomationId(ksvPane, "Inspector.Timing.KspSvPane");
+        fourKspSvPanel = ksvPane;
+
+        // 4KSPSV → "VSM 效果与脚本"：音符/分轨/代理/裁剪/透明度/后期/滤镜 + 原始 VSM 脚本。
+        var vsmPane = new FourKspVsmEditor(
+            () => viewModel.ActiveTab?.Session,
+            () => timeline.CurrentBeat,
+            displayScaleSettings.FontScale,
+            () =>
+            {
+                timeline.InvalidateVisual();
+                RefreshTimingList((Guid?)null, force: true);
+                UpdateSelectionUi();
+            });
+        vsmPane.IsVisible = false;
+        AutomationProperties.SetAutomationId(vsmPane, "Inspector.Timing.KspVsmPane");
+        fourKspVsmEditor = vsmPane;
+
+        // wildcanyonSV：Scroll Studio v1.4 移植（Key / RM 写 Timing Effect；4KSP 纯 scroll 模板写 VSM velocity）。
+        var wcPane = new WildcanyonSvPanel(
+            () => viewModel.ActiveTab?.Session,
+            () => timeline.CurrentBeat,
+            displayScaleSettings.FontScale,
+            () =>
+            {
+                RefreshTimingList((Guid?)null, force: true);
+                UpdateSelectionUi();
+                timeline.InvalidateVisual();
+            });
+        wcPane.IsVisible = false;
+        AutomationProperties.SetAutomationId(wcPane, "Inspector.Timing.WildcanyonSvPane");
+        wildcanyonSvPanel = wcPane;
+
+        var svModeTab = BuildTimingSubTab("SV 变速", "Inspector.Timing.Ksv.ModeSv");
+        var vsmModeTab = BuildTimingSubTab("VSM 效果与脚本", "Inspector.Timing.Ksv.ModeVsm");
+        var svModeButton = svModeTab.Button;
+        var vsmModeButton = vsmModeTab.Button;
+        var ksvBar = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 4,
+            Margin = new Thickness(8, 6, 8, 4),
+            Children = { svModeTab.Host, vsmModeTab.Host }
+        };
+        AutomationProperties.SetAutomationId(ksvBar, "Inspector.Timing.Ksv.ModeBar");
+        var ksvHost = new Grid { RowDefinitions = new RowDefinitions("Auto,*") };
+        ksvHost.Children.Add(ksvBar);
+        Grid.SetRow(ksvPane, 1);
+        ksvHost.Children.Add(ksvPane);
+        Grid.SetRow(vsmPane, 1);
+        ksvHost.Children.Add(vsmPane);
+        ksvHost.IsVisible = false;
+        AutomationProperties.SetAutomationId(ksvHost, "Inspector.Timing.KspSvHost");
+
+        void StyleMode(Button b, bool selected)
+        {
+            b.Background = new SolidColorBrush(Color.Parse(selected ? "#2F4247" : "#232B30"));
+            b.Foreground = new SolidColorBrush(Color.Parse(selected ? "#E3E8E9" : "#93A0A5"));
+            b.FontSize = 11;
+            b.Padding = new Thickness(8, 3);
+            b.MinHeight = 24;
+        }
+        void ApplyKsvMode()
+        {
+            var showVsm = fourKspSvMode == 1;
+            ksvPane.IsVisible = !showVsm;
+            vsmPane.IsVisible = showVsm;
+            StyleMode(svModeButton, !showVsm);
+            StyleMode(vsmModeButton, showVsm);
+            if (showVsm) vsmPane.SyncFromSession();
+            else
+            {
+                ksvPane.SyncFromSession();
+                ksvPane.SetCurrentBeat(timeline.CurrentBeat);
+            }
+        }
+        svModeButton.Click += (_, _) => { fourKspSvMode = 0; ApplyKsvMode(); };
+        vsmModeButton.Click += (_, _) => { fourKspSvMode = 1; ApplyKsvMode(); };
+
         var tableTab = BuildTimingSubTab("Timing 表", "Inspector.Timing.SubTab.Table");
         var svTab = BuildTimingSubTab("SV 模板（未完成）", "Inspector.Timing.SubTab.Sv");
+        var ksvTab = BuildTimingSubTab("4KSPSV", "Inspector.Timing.SubTab.KspSv");
+        var wcTab = BuildTimingSubTab("wildcanyonSV", "Inspector.Timing.SubTab.WildcanyonSv");
 
         void Apply()
         {
             var showSv = timingSubTabIndex == 1;
-            tablePane.IsVisible = !showSv;
+            var showKsv = timingSubTabIndex == 2;
+            var showWc = timingSubTabIndex == 3;
+            tablePane.IsVisible = !showSv && !showKsv && !showWc;
             svPane.IsVisible = showSv;
-            SetTimingSubTabSelected(tableTab, !showSv);
+            ksvHost.IsVisible = showKsv;
+            wcPane.IsVisible = showWc;
+            SetTimingSubTabSelected(tableTab, !showSv && !showKsv && !showWc);
             SetTimingSubTabSelected(svTab, showSv);
+            SetTimingSubTabSelected(ksvTab, showKsv);
+            SetTimingSubTabSelected(wcTab, showWc);
             // 切到 SV 面板时把起拍跟到红线：刚点过谱面时通常就想在那一拍套模板。
             if (showSv) svPane.SyncStartBeat(timeline.CurrentBeat);
+            if (showKsv)
+            {
+                ksvPane.SyncFromSession();
+                ksvPane.SetCurrentBeat(timeline.CurrentBeat);
+                ApplyKsvMode();
+            }
+            if (showWc) wcPane.SyncFromSession();
         }
 
         tableTab.Button.Click += (_, _) => { timingSubTabIndex = 0; Apply(); };
         svTab.Button.Click += (_, _) => { timingSubTabIndex = 1; Apply(); };
+        ksvTab.Button.Click += (_, _) => { timingSubTabIndex = 2; Apply(); };
+        wcTab.Button.Click += (_, _) => { timingSubTabIndex = 3; Apply(); };
 
         var strip = new Grid
         {
-            ColumnDefinitions = new ColumnDefinitions("Auto,Auto,*"),
+            ColumnDefinitions = new ColumnDefinitions("Auto,Auto,Auto,Auto,*"),
             Background = new SolidColorBrush(Color.Parse("#1B2124"))
         };
         strip.Children.Add(tableTab.Host);
         Grid.SetColumn(svTab.Host, 1);
         strip.Children.Add(svTab.Host);
+        Grid.SetColumn(ksvTab.Host, 2);
+        strip.Children.Add(ksvTab.Host);
+        Grid.SetColumn(wcTab.Host, 3);
+        strip.Children.Add(wcTab.Host);
 
         var shell = new Grid { RowDefinitions = new RowDefinitions("Auto,*") };
         shell.Children.Add(strip);
@@ -15994,6 +17680,10 @@ public sealed class MainWindow : PlatformWindow
         shell.Children.Add(tablePane);
         Grid.SetRow(svPane, 1);
         shell.Children.Add(svPane);
+        Grid.SetRow(ksvHost, 1);
+        shell.Children.Add(ksvHost);
+        Grid.SetRow(wcPane, 1);
+        shell.Children.Add(wcPane);
         AutomationProperties.SetAutomationId(shell, "Inspector.Timing.Shell");
 
         Apply();
@@ -17953,6 +19643,10 @@ public sealed class MainWindow : PlatformWindow
     private async Task ExecuteShortcutAsync(string action)
     {
         var command = WindowsEditorShortcutRouting.Resolve(action);
+        // A selected RM polyline waypoint consumes Delete: remove only that
+        // middle node instead of running the whole-note delete shortcut.
+        if (command.Route == WindowsEditorShortcutRoute.Delete && timeline.TryDeleteSelectedRmWaypoint())
+            return;
         switch (command.Route)
         {
             case WindowsEditorShortcutRoute.New:
@@ -21862,6 +23556,7 @@ public sealed class MainWindow : PlatformWindow
         if (tab == null)
         {
             noteSelectionHint.Text = "选择一个 Note 进行编辑";
+            RefreshRmInspectorExtras(null);
             ClearNotePropertyFields();
             return;
         }
@@ -21870,6 +23565,7 @@ public sealed class MainWindow : PlatformWindow
             tab.Session,
             tab.HiddenGroups);
         noteSelectionHint.Text = state.Hint;
+        RefreshRmInspectorExtras(tab);
         if (state.SelectedCount == 0)
         {
             ClearNotePropertyFields();
@@ -24104,6 +25800,11 @@ public sealed class MainWindow : PlatformWindow
             RefreshToolboxCurvePreview();
             RefreshToolboxFillPreview();
         }
+        if (vividPaletteBodyControl != null && viewModel.ActiveTab?.Session.Document.IsVivid4Ksp == true)
+        {
+            vividPaletteBodyControl.SetCanConvert(viewModel.ActiveTab.Session.Selection.Count > 0);
+            SyncVividPaletteFromBackgroundSelection();
+        }
         timeline.InvalidateVisual();
     }
 
@@ -24666,7 +26367,9 @@ public sealed class MainWindow : PlatformWindow
         var canEditMetadata = session != null && !session.IsReadOnly && session.CanEditMetadata;
         if (quickMirrorButton != null) quickMirrorButton.IsEnabled = canEditNotes;
         if (quickEffectButton != null) quickEffectButton.IsEnabled = canEditTiming;
-        if (!WindowsAvaloniaEditorInputPolicy.CanUseTimelineTool(session, timeline.Tool))
+        if (!WindowsAvaloniaEditorInputPolicy.CanUseTimelineTool(session, timeline.Tool) ||
+            ((timeline.Tool is TimelineTool.RmFlickLeft or TimelineTool.RmFlickRight or TimelineTool.RmSlide) &&
+             session?.Document.IsRmFree != true))
             timeline.Tool = TimelineTool.Select;
 
         UpdateTimelineToolButtons();
@@ -26415,7 +28118,10 @@ public sealed class MainWindow : PlatformWindow
             : null;
         try
         {
-            await viewModel.CreateAsync(creator: creator);
+            var keyDialog = new NewChartKeyDialog(4);
+            var requestedKeyCount = await keyDialog.ShowDialog<int?>(this);
+            if (!requestedKeyCount.HasValue) return;
+            await viewModel.CreateAsync(creator: creator, keyCount: requestedKeyCount.Value);
             if (viewModel.ActiveTab is { } tab)
                 viewModel.SetStatus(
                     AvaloniaLocalizationCatalog.Format("已在工作目录创建 {0}，可直接开始编辑", tab.DisplayTitle));
@@ -28103,8 +29809,9 @@ public sealed class MainWindow : PlatformWindow
     private static string ForkCreditsText() =>
         string.Join(
             Environment.NewLine,
-            $"By {ForkAuthorName}",
+            $"By {ForkAuthorName}，基于Kusb123的改版制作。",
             string.Empty,
+            $"原仓库：{ForkRepositoryUrl}",
             $"基于 {UpstreamRepositoryUrl} 的修改分支，不是原作者的官方版本。",
             $"本分支的改动清单见仓库根目录的 {ForkChangesFile}。",
             string.Empty,
@@ -29364,6 +31071,12 @@ public sealed class MainWindow : PlatformWindow
     private async Task OpenChartOrArchiveAsync(string path)
     {
         var extension = Path.GetExtension(path);
+        if (extension.Equals(".mcz", StringComparison.OrdinalIgnoreCase) &&
+            await Task.Run(() => VividChartSerializer.IsVividArchive(path)))
+        {
+            await OpenVividArchiveAsync(path);
+            return;
+        }
         if (extension.Equals(".mcz", StringComparison.OrdinalIgnoreCase) ||
             extension.Equals(".osz", StringComparison.OrdinalIgnoreCase))
         {
@@ -29399,6 +31112,31 @@ public sealed class MainWindow : PlatformWindow
         }
 
         await OpenChartAsync(path);
+    }
+
+    private async Task OpenVividArchiveAsync(string archivePath)
+    {
+        try
+        {
+            viewModel.SetStatus("正在解析 4KSP (vivid/stasis) MCZ…");
+            var root = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "LumaChart Studio", "Avalonia", "Vivid Import",
+                VividChartData.SanitizeId(Path.GetFileNameWithoutExtension(archivePath)));
+            Directory.CreateDirectory(root);
+            var wrapper = await Task.Run(() => VividChartSerializer.ImportMczToWrapper(archivePath, root));
+            await OpenChartAsync(wrapper);
+            viewModel.SetStatus("已打开 4KSP 谱面：" + Path.GetFileName(archivePath) + " · 可直接编辑并导出 4KSP MCZ");
+            RefreshRmModeUi();
+        }
+        catch (Exception exception)
+        {
+            viewModel.SetStatus("解析 4KSP 谱包失败：" + exception.Message);
+            WindowsNativeMessageBox.Show(this, new WindowsNativeMessageBoxRequest(
+                "解析 4KSP (vivid/stasis) 谱包失败：\n\n" + exception.Message,
+                "打开 4KSP MCZ",
+                WindowsNativeMessageBoxIcon.Warning));
+        }
     }
 
     private async Task<bool> OpenChartAsync(string path)
@@ -29511,6 +31249,7 @@ public sealed class MainWindow : PlatformWindow
         audioAnalysisCancellation?.Cancel();
         libraryVisible = true;
         UpdateUi();
+        RefreshRmModeUi();
         if (!focusSearch) return;
         Dispatcher.UIThread.Post(() =>
         {
@@ -29524,6 +31263,7 @@ public sealed class MainWindow : PlatformWindow
         if (viewModel.ActiveTab == null) return;
         libraryVisible = false;
         UpdateUi();
+        RefreshRmModeUi();
         if (!focusTimeline) return;
         Dispatcher.UIThread.Post(() =>
         {
@@ -29813,17 +31553,31 @@ public sealed class MainWindow : PlatformWindow
                 : "当前谱面没有编辑 Note 的权限；选择工具仍可使用");
             return;
         }
+        // Selecting an RM-only tool on a key-mode chart converts that chart in
+        // place first (one undoable mutation). That makes the new buttons a
+        // direct conversion path as well as a note-type selector.
+        if (tool is TimelineTool.RmFlickLeft or TimelineTool.RmFlickRight or TimelineTool.RmSlide)
+        {
+            if (!EnsureRmFreeForTool(tool))
+            {
+                RefreshRmModeUi();
+                UpdateTimelineToolButtons();
+                return;
+            }
+        }
         if (tool == TimelineTool.Erase &&
             session != null &&
             (session.Selection.Count > 0 || timeline.SelectedTimingIds.Count > 0))
             DeleteMixedSelection();
         timeline.Tool = tool;
+        RefreshRmModeUi();
         UpdateTimelineToolButtons();
         timeline.Focus();
     }
 
     private void UpdateTimelineToolButtons()
     {
+        RefreshRmModeUi();
         var session = viewModel.ActiveTab?.Session;
         foreach (var pair in timelineToolButtons)
         {
@@ -29840,6 +31594,8 @@ public sealed class MainWindow : PlatformWindow
         {
             var selected = pair.Key == timeline.Tool;
             pair.Value.IsEnabled = WindowsAvaloniaEditorInputPolicy.CanUseTimelineTool(session, pair.Key);
+            if (pair.Key is TimelineTool.VividBackgroundEdit or TimelineTool.VividBackgroundNodeCreate)
+                pair.Value.IsVisible = session?.Document.IsVivid4Ksp == true;
             ApplyQuickPaletteModeState(pair.Value, selected);
             AutomationProperties.SetHelpText(
                 pair.Value,
@@ -30178,7 +31934,7 @@ public static class WindowsAvaloniaEditorInputPolicy
         TimelineTool.Select => true,
         TimelineTool.Erase => session != null && !session.IsReadOnly &&
                               (session.CanEditNotes || session.CanEditTiming),
-        TimelineTool.Tap or TimelineTool.Hold =>
+        TimelineTool.Tap or TimelineTool.Hold or TimelineTool.RmFlickLeft or TimelineTool.RmFlickRight or TimelineTool.RmSlide or TimelineTool.VividBackgroundEdit or TimelineTool.VividBackgroundNodeCreate =>
             session != null && !session.IsReadOnly && session.CanEditNotes,
         _ => false
     };
