@@ -13,11 +13,12 @@ public static class AvaloniaClientBuildInfo
     // ProtocolVersion is what the server matches on for login and update
     // gating, so this fork must not touch it: a suffixed protocol string
     // would stop the client from being recognised as 1.3.0.0. The fork
-    // identity lives in DisplayVersion only, and WindowsAppUpdatePolicy
-    // strips the "-kusb.N.N" suffix before comparing, so the upstream update
-    // feed still reads this build as 1.3.0.0 rather than as newer.
+    // identity lives in DisplayVersion only ("wildcanyon.0.1"), and
+    // WindowsAppUpdatePolicy maps that display version back to ProtocolVersion
+    // before comparing, so the upstream update feed still reads this build as
+    // 1.3.0.0 rather than as older/newer.
     public const string ProtocolVersion = "1.3.0.0";
-    public const string DisplayVersion = "1.3.0.0-kusb.1.0";
+    public const string DisplayVersion = "wildcanyon.0.1";
     public const string Channel = "beta";
 
     // The platform this client runs on. The server versions Windows, Android and

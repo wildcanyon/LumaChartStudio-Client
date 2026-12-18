@@ -317,7 +317,7 @@ public sealed partial class VividNotePalette : UserControl
         dragHoldBox = new CheckBox { Content = "拉长放置长条（向上拖拽）", FontSize = 11 };
         AutomationProperties.SetAutomationId(sideColorBox, "VividNotePicker.Single.SideColor");
         AutomationProperties.SetAutomationId(dragHoldBox, "VividNotePicker.Single.DragHold");
-        ToolTip.SetTip(sideColorBox, "开启后普通单键使用与长条一致的左蓝右红配色；自定义颜色优先");
+        ToolTip.SetTip(sideColorBox, "全局开关：开启后整张谱所有普通单键（含已放置与之后放置的）使用左蓝右红配色；自定义颜色优先");
         ToolTip.SetTip(dragHoldBox, "开启后，单键模式按住向上拖动，会转为长条并放在结束点；不拖动仍是单键");
         sideColorBox.IsCheckedChanged += (_, _) =>
         {
@@ -625,6 +625,22 @@ public sealed partial class VividNotePalette : UserControl
         style = next.Normalized();
         kindMemory[style.Kind] = style;
         NormalizeState();
+    }
+
+    /// <summary>
+    /// Keeps the palette's remembered single-note state in sync with the
+    /// document-wide 左右染色 switch (ChartDocument.Vivid.SingleSideColor).
+    /// Does not raise StyleRequested: the document is the source of truth.
+    /// </summary>
+    public void SetGlobalSideColor(bool enabled)
+    {
+        var single = kindMemory.TryGetValue(0, out var remembered) ? remembered : VividNoteStyle.Default;
+        kindMemory[0] = (single with { Kind = 0, SideColor = enabled }).Normalized();
+        if (style.Kind == 0 && style.SideColor != enabled)
+        {
+            style = style with { SideColor = enabled };
+            NormalizeState();
+        }
     }
 
     private Button MakeTabButton(string text, string id)

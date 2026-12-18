@@ -263,6 +263,15 @@ public static class MalodyMcSerializer
             }
         }
 
+        if (document.IsVivid4Ksp && document.Vivid != null &&
+            root["_luma_vivid"] is JsonObject storedVivid && !storedVivid.ContainsKey("singleSideColor"))
+        {
+            // Older Luma saves stored 左右染色 per note with no document switch.
+            // Migrate: any side-colored ordinary single turns the global switch on.
+            document.Vivid.SingleSideColor = document.Notes.Any(n => !n.IsDraft &&
+                VividNoteStyle.FromNote(n).Kind == 0 && n.VividSideColor);
+        }
+
         document.Normalize();
         skippedRecordCount = skipped;
         return document;

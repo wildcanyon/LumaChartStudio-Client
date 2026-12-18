@@ -952,6 +952,7 @@ Test("4KSP long bumper, single bumper, flick, background options and side-color 
     Add(10, 2, 0, 22, 23, color: "#FF9AA4", opacity: 25, sound: false); // long background, muted
     Add(0, 1, 3, 24, side: true);                              // side-colored single (no custom color)
     Add(9, 2, 0, 25, color: "#9FC0FF");                        // custom-colored EX
+    chart.Vivid.SingleSideColor = true;                        // 左右染色 is now a chart-wide single-note switch
     chart.Normalize();
     Assert(chart.Notes[0].VividType == 11 && chart.Notes[0].EndBeat.HasValue, "long bumper keeps kind/end");
     Assert(chart.Notes[2].VividType == 13 && chart.Notes[2].VividDirection == 1, $"flick keeps direction ({chart.Notes[2].VividType},{chart.Notes[2].VividDirection})");
@@ -1375,6 +1376,63 @@ Test("wildcanyonSV service writes Timing effects for Key/RM and VSM velocity for
 
     var jumpResult = WildcanyonSvService.Apply(vividSession, t => WildcanyonSvEngine.JumpBlink(t, 0.25, 1000, 0.2, -1), 0);
     Assert(!jumpResult.Applied && jumpResult.Message.Contains("纯 scroll"), "4KSP rejects jump-based template with clear message");
+});
+
+
+Test("4KSP 左右染色 global single-note switch persists across save/reload and migrates old saves", () =>
+{
+    var chart = new ChartDocument
+    {
+        KeyCount = 4, IsVivid4Ksp = true,
+        Metadata = new ChartMetadata { Title = "Side Color", Bpm = 120 },
+        Timing = [new TimingEvent { Beat = BeatPosition.Zero, Bpm = 120 }]
+    };
+    chart.Vivid = VividChartData.CreateDefault(chart);
+    chart.Notes.Add(new ChartNote { Lane = 0, Beat = BeatPosition.FromDouble(1), VividType = 0, VividSideColor = true });
+    chart.Notes.Add(new ChartNote { Lane = 2, Beat = BeatPosition.FromDouble(2), VividType = 0, VividSideColor = false });
+    chart.Notes.Add(new ChartNote { Lane = 1, Beat = BeatPosition.FromDouble(3), EndBeat = BeatPosition.FromDouble(4), VividType = 2 });
+    chart.Notes.Add(new ChartNote { Lane = 3, Beat = BeatPosition.FromDouble(4.5), VividType = 13, VividDirection = 1 });
+    chart.Normalize();
+    Assert(!chart.Vivid.SingleSideColor, "global side color defaults off");
+    Assert(chart.Notes.Where(n => n.VividType == 0).All(n => !n.VividSideColor), "Normalize forces old per-note flag to global off");
+
+    var session = new EditorSession();
+    session.ReplaceDocument(chart, markDirty: false);
+    session.Mutate(doc =>
+    {
+        doc.Vivid!.SingleSideColor = true;
+        foreach (var note in doc.Notes.Where(n => !n.IsDraft && VividNoteStyle.FromNote(n).Kind == 0))
+            note.VividSideColor = true;
+    });
+    Assert(session.Document.Notes.Where(n => n.VividType == 0).All(n => n.VividSideColor), "toggle on colors every placed single");
+    Assert(!session.Document.Notes.Any(n => n.VividType != 0 && n.VividSideColor), "only ordinary singles are affected");
+
+    var text = MalodyMcSerializer.Serialize(session.Document);
+    var back = MalodyMcSerializer.Parse(text);
+    Assert(back.Vivid!.SingleSideColor, "global side color flag survives save/reload");
+    Assert(back.Notes.Where(n => n.VividType == 0).All(n => n.VividSideColor), "reloaded singles stay side-colored");
+    back.Vivid.SingleSideColor = false;
+    back.Normalize();
+    Assert(back.Notes.Where(n => n.VividType == 0).All(n => !n.VividSideColor), "switch can be turned off again after reload");
+    back.Vivid.SingleSideColor = true;
+    back.Notes.Add(new ChartNote { Lane = 3, Beat = BeatPosition.FromDouble(5), VividType = 0, VividSideColor = false });
+    back.Normalize();
+    Assert(back.Notes.Last().VividSideColor, "new single follows the global switch");
+    Assert(back.Notes.Where(n => n.VividType == 0).All(n => n.VividSideColor), "all singles side-colored");
+
+    // Migration: old save has per-note luma_vivid_side but no document-level flag.
+    var root = JsonNode.Parse(text)!.AsObject();
+    root["_luma_vivid"]!.AsObject().Remove("singleSideColor");
+    var noteArray = root["note"]!.AsArray();
+    foreach (var item in noteArray.OfType<JsonObject>()) item.Remove("luma_vivid_side");
+    var legacySingle = noteArray.OfType<JsonObject>().First(o => o["luma_vivid_type"]?.GetValue<int>() == 0);
+    legacySingle["luma_vivid_side"] = true;
+    var migrated = MalodyMcSerializer.Parse(root.ToJsonString());
+    Assert(migrated.Vivid!.SingleSideColor, "old per-note side color migrates to the global switch");
+    Assert(migrated.Notes.Where(n => n.VividType == 0).All(n => n.VividSideColor), "migration colors all singles");
+    var migratedText = MalodyMcSerializer.Serialize(migrated);
+    var migratedBack = MalodyMcSerializer.Parse(migratedText);
+    Assert(migratedBack.Vivid!.SingleSideColor, "migrated switch is persisted");
 });
 
 Console.WriteLine();

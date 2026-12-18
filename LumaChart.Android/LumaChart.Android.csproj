@@ -8,8 +8,8 @@
     <LangVersion>latest</LangVersion>
     <ApplicationId>cc.lumachart.studio</ApplicationId>
     <ApplicationTitle>LumaChart Studio</ApplicationTitle>
-    <ApplicationVersion>13000</ApplicationVersion>
-    <ApplicationDisplayVersion>1.3.0.0-kusb.1.0</ApplicationDisplayVersion>
+    <ApplicationVersion>13001</ApplicationVersion>
+    <ApplicationDisplayVersion>wildcanyon.0.1</ApplicationDisplayVersion>
     <AndroidPackageFormat>apk</AndroidPackageFormat>
     <AndroidEnableProfiledAot>false</AndroidEnableProfiledAot>
     <AndroidUseSharedRuntime>false</AndroidUseSharedRuntime>

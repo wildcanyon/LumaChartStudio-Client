@@ -110,8 +110,12 @@ internal static class WindowsAppUpdatePolicy
         var normalized = (value ?? string.Empty).Trim().TrimStart('v', 'V');
         var metadata = normalized.IndexOfAny(['-', '+']);
         if (metadata >= 0) normalized = normalized[..metadata];
-        return Version.TryParse(normalized, out var parsed)
-            ? parsed
+        if (Version.TryParse(normalized, out var parsed)) return parsed;
+        // Fork display versions such as "wildcanyon.0.1" carry no numeric
+        // prefix; compare them against the protocol/upstream baseline instead
+        // of reporting every published release as an available update.
+        return Version.TryParse(AvaloniaClientBuildInfo.ProtocolVersion, out var protocol)
+            ? protocol
             : new Version(0, 0, 0);
     }
 

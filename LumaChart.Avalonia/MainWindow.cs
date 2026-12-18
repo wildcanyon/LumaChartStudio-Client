@@ -831,9 +831,10 @@ public sealed class MainWindow : PlatformWindow
     // Credits for this fork. Kept in one place so the repository can move
     // without hunting through the About layer.
     private const string ForkAuthorName = "wildcanyon";
-    private const string ForkRepositoryUrl = "https://github.com/kusb114514/LumaChartStudio-Client";
+    private const string KusbRepositoryUrl = "https://github.com/kusb114514/LumaChartStudio-Client";
+    private const string ForkRepositoryUrl = "https://github.com/wildcanyon/LumaChartStudio-Client";
     private const string UpstreamRepositoryUrl = "https://github.com/cux-rn/LumaChartStudio-Client";
-    private const string ForkChangesFile = "CHANGELOG-kusb.md";
+    private const string ForkChangesFile = "CHANGELOG-wildcanyon.md";
     // The toolbox is one list on the left and one parameter panel on the
     // right, so the actions no longer each own a button of their own.
     private const string ToolboxSelectLongNotes = "selectLongNotes";
@@ -10295,6 +10296,12 @@ public sealed class MainWindow : PlatformWindow
         {
             if (active)
             {
+                if (document?.Vivid != null)
+                {
+                    var singleSideColor = document.Vivid.SingleSideColor;
+                    timeline.VividPlacementStyle = timeline.VividPlacementStyle with { SideColor = singleSideColor };
+                    vividPaletteBodyControl.SetGlobalSideColor(singleSideColor);
+                }
                 vividPaletteBodyControl.SetCanConvert(activeTab?.Session.Selection.Count > 0);
                 ApplyVividPaletteLayout();
             }
@@ -10456,17 +10463,20 @@ public sealed class MainWindow : PlatformWindow
             return;
         }
         if (!convertSelection && style.Kind == 0 && oldStyle.SideColor != style.SideColor &&
-            tab.Session.Selection.Count > 0 && tab.Session.CanEditNotes && !tab.Session.IsReadOnly)
+            tab.Session.CanEditNotes && !tab.Session.IsReadOnly)
         {
-            // The left/right coloring switch also updates every selected
-            // already-placed ordinary single note immediately.
-            var selectedIds = tab.Session.Selection.ToArray();
+            // 左右染色 is a global switch: every already-placed and every future
+            // ordinary single note follows it. The flag lives on Vivid so it
+            // survives save/reload and can be toggled again at any time.
             tab.Session.Mutate(document =>
             {
-                foreach (var note in document.Notes.Where(n => selectedIds.Contains(n.Id) && !n.IsDraft &&
-                                                               VividNoteStyle.FromNote(n).Kind == 0))
+                if (document.Vivid != null) document.Vivid.SingleSideColor = style.SideColor;
+                foreach (var note in document.Notes.Where(n => !n.IsDraft && VividNoteStyle.FromNote(n).Kind == 0))
                     note.VividSideColor = style.SideColor;
             });
+            viewModel.SetStatus(style.SideColor
+                ? "已开启所有单键的左右染色（全局：已放置与之后放置的单键都会生效）"
+                : "已关闭所有单键的左右染色（全局）");
         }
         if (!convertSelection && style.Kind == 10 && tab.Session.Selection.Count > 0 &&
             tab.Session.CanEditNotes && !tab.Session.IsReadOnly &&
@@ -29811,7 +29821,7 @@ public sealed class MainWindow : PlatformWindow
             Environment.NewLine,
             $"By {ForkAuthorName}，基于Kusb123的改版制作。",
             string.Empty,
-            $"原仓库：{ForkRepositoryUrl}",
+            $"Kusb123 版仓库：{KusbRepositoryUrl}",
             $"基于 {UpstreamRepositoryUrl} 的修改分支，不是原作者的官方版本。",
             $"本分支的改动清单见仓库根目录的 {ForkChangesFile}。",
             string.Empty,

@@ -280,6 +280,12 @@ public sealed class VividChartData
     public Dictionary<string, string> TextFiles { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public string AudioSourcePath { get; set; } = "";
     public string JacketSourcePath { get; set; } = "";
+    /// <summary>
+    /// Document-wide 左右染色 switch for ordinary single notes (kind 0).
+    /// Every single note follows this flag; the per-note VividSideColor is just
+    /// a derived copy kept for older readers. Stored in _luma_vivid.
+    /// </summary>
+    public bool SingleSideColor { get; set; }
 
     public static bool IsWideType(int? type) => type is 1 or 6 or 7 or 8;
 
@@ -296,7 +302,8 @@ public sealed class VividChartData
         VsmRaw = VsmRaw,
         TextFiles = new Dictionary<string, string>(TextFiles, StringComparer.OrdinalIgnoreCase),
         AudioSourcePath = AudioSourcePath,
-        JacketSourcePath = JacketSourcePath
+        JacketSourcePath = JacketSourcePath,
+        SingleSideColor = SingleSideColor
     };
 
     public JsonObject ToJson()
@@ -316,7 +323,8 @@ public sealed class VividChartData
             ["vsmRaw"] = VsmRaw,
             ["texts"] = texts,
             ["audioSource"] = AudioSourcePath,
-            ["jacketSource"] = JacketSourcePath
+            ["jacketSource"] = JacketSourcePath,
+            ["singleSideColor"] = SingleSideColor
         };
     }
 
@@ -334,7 +342,8 @@ public sealed class VividChartData
             InfoJson = json["info"]?.DeepClone() as JsonObject ?? [],
             VsmRaw = ReadString(json, "vsmRaw", "!obj:obj_base_gimmick\n!proxies: 0\n"),
             AudioSourcePath = ReadString(json, "audioSource", ""),
-            JacketSourcePath = ReadString(json, "jacketSource", "")
+            JacketSourcePath = ReadString(json, "jacketSource", ""),
+            SingleSideColor = json["singleSideColor"] is JsonValue sideValue && sideValue.TryGetValue<bool>(out var sideColor) && sideColor
         };
         if (json["texts"] is JsonObject texts)
         {

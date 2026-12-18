@@ -286,6 +286,10 @@ public sealed class ChartDocument
                         vividNote.EndBeat = BeatPosition.FromDouble(vividNote.Beat.Value + 0.25);
                 }
                 if (!needsEnd) vividNote.EndBeat = null;
+                // 左右染色 is a chart-wide switch for ordinary single notes:
+                // every single note follows Vivid.SingleSideColor instead of a
+                // stale per-note copy.
+                style = style with { SideColor = style.Kind == 0 && (Vivid?.SingleSideColor ?? false) };
                 vividNote.VividType = style.Kind;
                 vividNote.VividWidth = style.Width;
                 vividNote.VividStrict = style.Strict;

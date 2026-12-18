@@ -3,8 +3,11 @@
 > **This is a modified fork, not the upstream project.** It is not affiliated
 > with or endorsed by the original authors. Upstream:
 > [cux-rn/LumaChartStudio-Client](https://github.com/cux-rn/LumaChartStudio-Client).
-> Fork version: `1.3.0.0-kusb.1.0`. What this fork changes:
-> [`CHANGELOG-kusb.md`](CHANGELOG-kusb.md). Maintained by Kusb123.
+> Wildcanyon fork version: `wildcanyon.0.1` — By wildcanyon，基于Kusb123的改版制作。
+> Kusb123 fork: [kusb114514/LumaChartStudio-Client](https://github.com/kusb114514/LumaChartStudio-Client)
+> (`CHANGELOG-kusb.md`). What this fork changes (1–20K, RM Free, 4KSP, VSM/SV,
+> wildcanyonSV, ...): [`CHANGELOG-wildcanyon.md`](CHANGELOG-wildcanyon.md).
+> Maintained by wildcanyon: [wildcanyon/LumaChartStudio-Client](https://github.com/wildcanyon/LumaChartStudio-Client).
 
 A rhythm-chart editor for Malody and osu!mania charts, with a Windows desktop
 client and Android/iOS tablet clients built from one shared editor source.
