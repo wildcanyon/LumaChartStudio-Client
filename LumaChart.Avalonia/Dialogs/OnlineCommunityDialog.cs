@@ -726,7 +726,7 @@ public sealed class OnlineCommunityDialog : PlatformWindow
 
         var colorNames = user.Tags?.Select(tag => tag.Name).ToArray() ?? [];
         var selectedColor = user.Tags?.FirstOrDefault(tag => tag.IsNameColor)?.Name;
-        var colorBox = new ComboBox
+        var colorBox = new LumaComboBox
         {
             ItemsSource = colorNames,
             SelectedItem = selectedColor ?? colorNames.FirstOrDefault(),
@@ -2751,7 +2751,7 @@ public sealed class OnlineCommunityDialog : PlatformWindow
         var initialRole =
             WindowsOnlineRoomRolePresentationPolicy.NormalizeRole(
                 member.MemberRole);
-        var role = new ComboBox
+        var role = new LumaComboBox
         {
             ItemsSource = roleOptions,
             SelectedItem = roleOptions.First(item =>
@@ -3877,7 +3877,7 @@ public sealed class OnlineCommunityDialog : PlatformWindow
 
         page = Math.Max(1, page);
         var status = StatusText("OnlineCommunity.Admin.Issues.Status");
-        var filter = new ComboBox
+        var filter = new LumaComboBox
         {
             Height = 38,
             MinWidth = 150,
@@ -4035,7 +4035,7 @@ public sealed class OnlineCommunityDialog : PlatformWindow
         }
 
         var actionStatus = StatusText("OnlineCommunity.Admin.Issue.Status");
-        var state = new ComboBox
+        var state = new LumaComboBox
         {
             Height = 38,
             MinWidth = 160,
@@ -4284,7 +4284,7 @@ public sealed class OnlineCommunityDialog : PlatformWindow
         var tagName = TextField(20, "OnlineCommunity.Admin.User.TagName");
         var tagColor = TextField(7, "OnlineCommunity.Admin.User.TagColor");
         tagColor.Text = "#6FA8DC";
-        var nameColor = new ComboBox
+        var nameColor = new LumaComboBox
         {
             MinWidth = 230,
             Height = 38,

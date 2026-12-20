@@ -80,15 +80,20 @@ public static class MalodyMcSerializer
                 AudioFile = ChartResourceReference.SanitizeImported(ReadString(song, "file", "")),
                 CoverFile = ChartResourceReference.SanitizeImported(ReadString(meta, "cover", "")),
                 BackgroundFile = ChartResourceReference.SanitizeImported(ReadString(meta, "background", "")),
+                VideoFile = ChartResourceReference.SanitizeImported(ReadString(meta, "video", "")),
+                StoryboardFile = ChartResourceReference.SanitizeImported(ReadString(meta, "bga", "")),
+                VideoOffsetMs = ReadDouble(meta, "_luma_video_offset", 0),
+                PlaybackVideoFile = ChartResourceReference.SanitizeImported(ReadString(meta, "_luma_playback_video", "")),
+                StoryboardSkinFile = ChartResourceReference.SanitizeImported(ReadString(modeExt, "skin", "")),
                 PreviewTime = ReadInt(meta, "preview", 0),
                 Bpm = ReadDouble(song, "bpm", double.NaN)
             },
             Timing = [], Notes = [], UnknownRoot = [],
-            UnknownMeta = Without(meta, "creator", "cover", "background", "version", "preview", "mode", "song", "mode_ext"),
+            UnknownMeta = Without(meta, "creator", "cover", "background", "video", "bga", "_luma_video_offset", "version", "preview", "mode", "song", "mode_ext"),
             UnknownSong = Without(song, "title", "titleorg", "artist", "artistorg", "file", "bpm"),
             // bar_begin stays with the unknown mode_ext data; Serialize used to
             // overwrite every authored value with 0.
-            UnknownModeExt = Without(modeExt, "column")
+            UnknownModeExt = Without(modeExt, "column", "skin")
         };
 
         foreach (var pair in root)
@@ -449,6 +454,12 @@ public static class MalodyMcSerializer
             VividWidth = item["luma_vivid_width"] is JsonValue vividWidthValue && vividWidthValue.TryGetValue<int>(out var vividWidth)
                 ? vividWidth
                 : 0,
+            VividSubColumn = item["luma_vivid_sub"] is JsonValue vividSubValue && vividSubValue.TryGetValue<int>(out var vividSub)
+                ? Math.Clamp(vividSub, 0, 3)
+                : -1,
+            VividSubWidth = item["luma_vivid_subw"] is JsonValue vividSubWidthValue && vividSubWidthValue.TryGetValue<int>(out var vividSubWidth)
+                ? Math.Clamp(vividSubWidth, 1, 16)
+                : 0,
             VividStrict = item["luma_vivid_strict"] is JsonValue vividStrictValue && vividStrictValue.TryGetValue<bool>(out var vividStrict) && vividStrict,
             VividMine = item["luma_vivid_mine"] is JsonValue vividMineValue && vividMineValue.TryGetValue<bool>(out var vividMine) && vividMine,
             VividColor = item["luma_vivid_color"] is JsonValue vividColorValue && vividColorValue.TryGetValue<string>(out var vividColor)
@@ -464,6 +475,18 @@ public static class MalodyMcSerializer
                 : 0,
             VividAngle = item["luma_vivid_angle"] is JsonValue vividAngleValue && vividAngleValue.TryGetValue<double>(out var vividAngle) && double.IsFinite(vividAngle) ? vividAngle : 0,
             VividCurve = item["luma_vivid_curve"] is JsonValue vividCurveValue && vividCurveValue.TryGetValue<double>(out var vividCurve) && double.IsFinite(vividCurve) ? vividCurve : 0,
+            VividGlyph = item["luma_vivid_glyph"] is JsonValue vividGlyphValue && vividGlyphValue.TryGetValue<string>(out var vividGlyph) ? vividGlyph : "",
+            VividGlyphScale = item["luma_vivid_glyph_scale"] is JsonValue vividGlyphScaleValue && vividGlyphScaleValue.TryGetValue<double>(out var vividGlyphScale) && double.IsFinite(vividGlyphScale) && vividGlyphScale > 0 ? Math.Clamp(vividGlyphScale, 0.05, 16.0) : 1.0,
+            VividGlyphScaleX = item["luma_vivid_glyph_scalex"] is JsonValue vividGlyphScaleXValue && vividGlyphScaleXValue.TryGetValue<double>(out var vividGlyphScaleX) && double.IsFinite(vividGlyphScaleX) && vividGlyphScaleX > 0 ? Math.Clamp(vividGlyphScaleX, 0.05, 16.0) : 1.0,
+            VividGlyphStraight = item["luma_vivid_glyph_straight"] is JsonValue vividGlyphStraightValue && vividGlyphStraightValue.TryGetValue<bool>(out var vividGlyphStraight) && vividGlyphStraight,
+            VividGlyphFontFamily = item["luma_vivid_glyph_font"] is JsonValue vividGlyphFontValue && vividGlyphFontValue.TryGetValue<string>(out var vividGlyphFont) ? vividGlyphFont : "",
+            VividGlyphRenderMode = item["luma_vivid_glyph_mode"] is JsonValue vividGlyphModeValue && vividGlyphModeValue.TryGetValue<int>(out var vividGlyphMode) ? Math.Clamp(vividGlyphMode, 0, 2) : 0,
+            VividMediaData = item["luma_media_data"] is JsonValue vividMediaDataValue && vividMediaDataValue.TryGetValue<string>(out var vividMediaData) ? vividMediaData : "",
+            VividMediaName = item["luma_media_name"] is JsonValue vividMediaNameValue && vividMediaNameValue.TryGetValue<string>(out var vividMediaName) ? vividMediaName : "",
+            VividMediaTint = item["luma_media_tint"] is JsonValue vividMediaTintValue && vividMediaTintValue.TryGetValue<bool>(out var vividMediaTint) && vividMediaTint,
+            VividMediaTintStrength = item["luma_media_tint_strength"] is JsonValue vividMediaTintStrengthValue && vividMediaTintStrengthValue.TryGetValue<int>(out var vividMediaTintStrength)
+                ? Math.Clamp(vividMediaTintStrength, 0, 100)
+                : 100,
             VividFlickGlobalColor = item["luma_vivid_flickglobal"] is JsonValue vividFlickGlobal && vividFlickGlobal.TryGetValue<bool>(out var vividFlickGlobalValue) && vividFlickGlobalValue,
             VividShowExLabel = !(item["luma_vivid_exlabel"] is JsonValue vividExLabel && vividExLabel.TryGetValue<bool>(out var vividExLabelValue) && !vividExLabelValue),
             BgStartX = item["luma_bg_sx"] is JsonValue bgSx && bgSx.TryGetValue<double>(out var bgSxValue) ? bgSxValue : double.NaN,
@@ -482,9 +505,19 @@ public static class MalodyMcSerializer
                     CurveAfter = pair.Count > 3 && pair[3] is JsonValue cv && cv.TryGetValue<int>(out var curve) ? curve : 0
                 }).Where(node => double.IsFinite(node.Beat)).ToList()
                 : null,
+            SdvxFreePlacement = item["luma_sdvx_free"] is JsonValue sdvxFree && sdvxFree.TryGetValue<bool>(out var sdvxFreeValue) && sdvxFreeValue,
+            SdvxOutOfBounds = item["luma_sdvx_oob"] is JsonValue sdvxOob && sdvxOob.TryGetValue<bool>(out var sdvxOobValue) && sdvxOobValue,
+            SdvxSeamless = item["luma_sdvx_seamless"] is JsonValue sdvxSeam && sdvxSeam.TryGetValue<bool>(out var sdvxSeamValue) && sdvxSeamValue,
+            SdvxEffect = item["luma_sdvx_effect"] is JsonValue sdvxEffect && sdvxEffect.TryGetValue<int>(out var sdvxEffectValue) ? sdvxEffectValue : 0,
+            SdvxEffectStrength = item["luma_sdvx_strength"] is JsonValue sdvxStrength && sdvxStrength.TryGetValue<int>(out var sdvxStrengthValue) ? sdvxStrengthValue : 100,
+            SdvxEffectMask = item["luma_sdvx_effects"] is JsonValue sdvxEffects && sdvxEffects.TryGetValue<int>(out var sdvxEffectsValue) ? sdvxEffectsValue : 0,
+            SdvxWidthLanes = item["luma_sdvx_w"] is JsonValue sdvxW && sdvxW.TryGetValue<double>(out var sdvxWValue) && double.IsFinite(sdvxWValue) && sdvxWValue > 0 ? sdvxWValue : 0.5,
+            SdvxOpacity = item["luma_sdvx_opacity"] is JsonValue sdvxOp && sdvxOp.TryGetValue<int>(out var sdvxOpValue) && sdvxOpValue > 0 ? sdvxOpValue : 50,
+            SdvxCurveType = item["luma_sdvx_curve"] is JsonValue sdvxCurve && sdvxCurve.TryGetValue<string>(out var sdvxCurveValue) ? sdvxCurveValue : "B",
+            OverflowColumn = item["luma_oob_col"] is JsonValue oobCol && oobCol.TryGetValue<int>(out var oobColValue) ? oobColValue : 0,
             UnknownData = hasTextSound
-                ? OptionalUnknown(item, "beat", "column", "endbeat", "sound", "vol", "group", "luma_vivid_type", "luma_vivid_width", "luma_vivid_strict", "luma_vivid_mine", "luma_vivid_color", "luma_vivid_side", "luma_vivid_sound", "luma_vivid_opacity", "luma_vivid_dir", "luma_vivid_angle", "luma_vivid_curve", "luma_vivid_flickglobal", "luma_vivid_exlabel", "luma_bg_sx", "luma_bg_ex", "luma_bg_sw", "luma_bg_ew", "luma_bg_before", "luma_bg_after", "luma_bg_free", "luma_bg_nodes")
-                : OptionalUnknown(item, "beat", "column", "endbeat", "vol", "group", "luma_vivid_type", "luma_vivid_width", "luma_vivid_strict", "luma_vivid_mine", "luma_vivid_color", "luma_vivid_side", "luma_vivid_sound", "luma_vivid_opacity", "luma_vivid_dir", "luma_vivid_angle", "luma_vivid_curve", "luma_vivid_flickglobal", "luma_vivid_exlabel", "luma_bg_sx", "luma_bg_ex", "luma_bg_sw", "luma_bg_ew", "luma_bg_before", "luma_bg_after", "luma_bg_free", "luma_bg_nodes")
+                ? OptionalUnknown(item, "beat", "column", "endbeat", "sound", "vol", "group", "luma_vivid_type", "luma_vivid_width", "luma_vivid_sub", "luma_vivid_subw", "luma_vivid_strict", "luma_vivid_mine", "luma_vivid_color", "luma_vivid_side", "luma_vivid_sound", "luma_vivid_opacity", "luma_vivid_dir", "luma_vivid_angle", "luma_vivid_curve", "luma_vivid_glyph", "luma_vivid_glyph_scale", "luma_vivid_glyph_scalex", "luma_vivid_glyph_straight", "luma_vivid_glyph_font", "luma_vivid_glyph_mode", "luma_media_data", "luma_media_name", "luma_media_tint", "luma_media_tint_strength", "luma_vivid_flickglobal", "luma_vivid_exlabel", "luma_bg_sx", "luma_bg_ex", "luma_bg_sw", "luma_bg_ew", "luma_bg_before", "luma_bg_after", "luma_bg_free", "luma_bg_nodes", "luma_sdvx_free", "luma_sdvx_oob", "luma_sdvx_seamless", "luma_sdvx_effect", "luma_sdvx_strength", "luma_sdvx_w", "luma_sdvx_opacity", "luma_sdvx_curve", "luma_sdvx_effects", "luma_oob_col")
+                : OptionalUnknown(item, "beat", "column", "endbeat", "vol", "group", "luma_vivid_type", "luma_vivid_width", "luma_vivid_sub", "luma_vivid_subw", "luma_vivid_strict", "luma_vivid_mine", "luma_vivid_color", "luma_vivid_side", "luma_vivid_sound", "luma_vivid_opacity", "luma_vivid_dir", "luma_vivid_angle", "luma_vivid_curve", "luma_vivid_glyph", "luma_vivid_glyph_scale", "luma_vivid_glyph_scalex", "luma_vivid_glyph_straight", "luma_vivid_glyph_font", "luma_vivid_glyph_mode", "luma_media_data", "luma_media_name", "luma_media_tint", "luma_media_tint_strength", "luma_vivid_flickglobal", "luma_vivid_exlabel", "luma_bg_sx", "luma_bg_ex", "luma_bg_sw", "luma_bg_ew", "luma_bg_before", "luma_bg_after", "luma_bg_free", "luma_bg_nodes", "luma_sdvx_free", "luma_sdvx_oob", "luma_sdvx_seamless", "luma_sdvx_effect", "luma_sdvx_strength", "luma_sdvx_w", "luma_sdvx_opacity", "luma_sdvx_curve", "luma_sdvx_effects", "luma_oob_col")
         };
         return true;
     }
@@ -512,6 +545,7 @@ public static class MalodyMcSerializer
         modeExt.Remove("bar_begin");
         modeExt["column"] = document.KeyCount;
         modeExt["bar_begin"] = barBegin ?? JsonValue.Create(0);
+        WriteStoryboardSkinModeExt(modeExt, document.Metadata);
         var song = document.UnknownSong.DeepClone().AsObject();
         song["title"] = document.Metadata.Title;
         song["titleorg"] = document.Metadata.TitleOriginal;
@@ -525,6 +559,7 @@ public static class MalodyMcSerializer
         meta["creator"] = document.Metadata.Creator;
         meta["cover"] = document.Metadata.CoverFile;
         meta["background"] = document.Metadata.BackgroundFile;
+        WriteVideoAndStoryboardMeta(meta, document.Metadata);
         meta["version"] = document.Metadata.Version;
         meta["preview"] = document.Metadata.PreviewTime;
         meta["mode"] = 0;
@@ -568,6 +603,8 @@ public static class MalodyMcSerializer
             if (note.Group != 0) obj["group"] = note.Group;
             if (document.IsVivid4Ksp && note.VividType.HasValue) obj["luma_vivid_type"] = note.VividType.Value;
             if (document.IsVivid4Ksp && note.VividWidth > 0) obj["luma_vivid_width"] = note.VividWidth;
+            if (document.IsVivid4Ksp && note.VividSubColumn >= 0) obj["luma_vivid_sub"] = Math.Clamp(note.VividSubColumn, 0, 3);
+            if (document.IsVivid4Ksp && note.VividSubWidth > 0) obj["luma_vivid_subw"] = Math.Clamp(note.VividSubWidth, 1, 16);
             if (document.IsVivid4Ksp && note.VividStrict) obj["luma_vivid_strict"] = true;
             if (document.IsVivid4Ksp && note.VividMine) obj["luma_vivid_mine"] = true;
             if (document.IsVivid4Ksp && !string.IsNullOrWhiteSpace(note.VividColor)) obj["luma_vivid_color"] = note.VividColor;
@@ -577,9 +614,49 @@ public static class MalodyMcSerializer
             if (document.IsVivid4Ksp && note.VividDirection != 0) obj["luma_vivid_dir"] = note.VividDirection;
             if (document.IsVivid4Ksp && Math.Abs(note.VividAngle) > 1e-9) obj["luma_vivid_angle"] = note.VividAngle;
             if (document.IsVivid4Ksp && Math.Abs(note.VividCurve) > 1e-9) obj["luma_vivid_curve"] = note.VividCurve;
+            if (document.IsVivid4Ksp && !string.IsNullOrEmpty(note.VividGlyph))
+            {
+                obj["luma_vivid_glyph"] = note.VividGlyph;
+                if (Math.Abs(note.VividGlyphScale - 1.0) > 1e-9)
+                    obj["luma_vivid_glyph_scale"] = Math.Clamp(note.VividGlyphScale, 0.05, 16.0);
+                if (Math.Abs(note.VividGlyphScaleX - 1.0) > 1e-9)
+                    obj["luma_vivid_glyph_scalex"] = Math.Clamp(note.VividGlyphScaleX, 0.05, 16.0);
+                if (note.VividGlyphStraight) obj["luma_vivid_glyph_straight"] = true;
+                if (!string.IsNullOrWhiteSpace(note.VividGlyphFontFamily))
+                    obj["luma_vivid_glyph_font"] = note.VividGlyphFontFamily;
+                if (note.VividGlyphRenderMode != 0)
+                    obj["luma_vivid_glyph_mode"] = Math.Clamp(note.VividGlyphRenderMode, 0, 2);
+            }
+            if (document.IsVivid4Ksp && note.VividType == 40)
+            {
+                if (!string.IsNullOrWhiteSpace(note.VividMediaData)) obj["luma_media_data"] = note.VividMediaData;
+                if (!string.IsNullOrWhiteSpace(note.VividMediaName)) obj["luma_media_name"] = note.VividMediaName;
+                if (note.VividMediaTint) obj["luma_media_tint"] = true;
+                if (note.VividMediaTintStrength != 100)
+                    obj["luma_media_tint_strength"] = Math.Clamp(note.VividMediaTintStrength, 0, 100);
+            }
             if (document.IsVivid4Ksp && note.VividFlickGlobalColor) obj["luma_vivid_flickglobal"] = true;
             if (document.IsVivid4Ksp && !note.VividShowExLabel) obj["luma_vivid_exlabel"] = false;
-            if (document.IsVivid4Ksp && note.VividBackground)
+            if (document.IsVivid4Ksp && note.OverflowColumn != 0) obj["luma_oob_col"] = note.OverflowColumn;
+            if (document.IsVivid4Ksp && note.VividType is 20 or 21 or 22 or 23)
+            {
+                if (note.SdvxFreePlacement) obj["luma_sdvx_free"] = true;
+                if (note.SdvxOutOfBounds) obj["luma_sdvx_oob"] = true;
+                if (note.SdvxSeamless) obj["luma_sdvx_seamless"] = true;
+                if (note.SdvxEffect != 0) obj["luma_sdvx_effect"] = note.SdvxEffect;
+                var effectMask = VividNoteStyle.FromNote(note).EffectiveSdvxEffectMask;
+                if (effectMask != 0) obj["luma_sdvx_effects"] = effectMask;
+                if (note.SdvxEffectStrength != 100) obj["luma_sdvx_strength"] = note.SdvxEffectStrength;
+                var defaultWidth = note.VividType == 21 ? 2 : note.VividType == 23 ? 1 : 0.5;
+                if (Math.Abs(note.SdvxWidthLanes - defaultWidth) > 1e-9)
+                    obj["luma_sdvx_w"] = note.SdvxWidthLanes;
+                if (note.SdvxOpacity != 50) obj["luma_sdvx_opacity"] = note.SdvxOpacity;
+                if (note.VividType == 22 && !string.IsNullOrWhiteSpace(note.SdvxCurveType))
+                    obj["luma_sdvx_curve"] = VividNoteStyle.NormalizeArcCurveType(note.SdvxCurveType);
+            }
+            if (document.IsVivid4Ksp && (note.VividBackground || note.VividType == 40 ||
+                                         note.VividType is 20 or 21 or 22 or 23 ||
+                                         (note.VividType is 30 or 31 && note.BgFreeBounds)))
             {
                 if (double.IsFinite(note.BgStartX)) obj["luma_bg_sx"] = note.BgStartX;
                 if (double.IsFinite(note.BgEndX)) obj["luma_bg_ex"] = note.BgEndX;
@@ -663,6 +740,7 @@ public static class MalodyMcSerializer
         var modeExt = document.UnknownModeExt.DeepClone().AsObject();
         modeExt.Remove("column");
         modeExt["bar_begin"] = document.RmBarBegin;
+        WriteStoryboardSkinModeExt(modeExt, document.Metadata);
 
         var song = document.UnknownSong.DeepClone().AsObject();
         song["title"] = document.Metadata.Title;
@@ -680,6 +758,7 @@ public static class MalodyMcSerializer
         meta["creator"] = document.Metadata.Creator;
         meta["cover"] = document.Metadata.CoverFile;
         meta["background"] = document.Metadata.BackgroundFile;
+        WriteVideoAndStoryboardMeta(meta, document.Metadata);
         meta["version"] = document.Metadata.Version;
         meta["mode"] = 7;
         meta["mode_ext"] = modeExt;
@@ -879,6 +958,32 @@ public static class MalodyMcSerializer
     private static int ReadInt(JsonObject obj, string name, int fallback) =>
         obj[name] is JsonValue && TryReadInteger(obj[name], fallback, out var value) ? value : fallback;
     private static double ReadDouble(JsonObject obj, string name, double fallback) => obj[name] is JsonValue v && v.TryGetValue<double>(out var value) ? value : fallback;
+
+    /// <summary>
+    /// MalodyV legacy key / RM metadata: meta.video is the background video and
+    /// meta.bga is the storyboard script (.uis). Empty values drop the key so a
+    /// cleared video/storyboard does not leave a stale reference behind.
+    /// </summary>
+    private static void WriteVideoAndStoryboardMeta(JsonObject meta, ChartMetadata metadata)
+    {
+        if (string.IsNullOrWhiteSpace(metadata.VideoFile)) meta.Remove("video");
+        else meta["video"] = metadata.VideoFile;
+        if (string.IsNullOrWhiteSpace(metadata.StoryboardFile)) meta.Remove("bga");
+        else meta["bga"] = metadata.StoryboardFile;
+        if (double.IsFinite(metadata.VideoOffsetMs) && Math.Abs(metadata.VideoOffsetMs) > 1e-9)
+            meta["_luma_video_offset"] = metadata.VideoOffsetMs;
+        else
+            meta.Remove("_luma_video_offset");
+        if (string.IsNullOrWhiteSpace(metadata.PlaybackVideoFile)) meta.Remove("_luma_playback_video");
+        else meta["_luma_playback_video"] = metadata.PlaybackVideoFile;
+    }
+
+    /// <summary>meta.mode_ext.skin tells MalodyV's ScenePlay.PrepareSkin to load a chart-specific SkinFile (.asm).</summary>
+    private static void WriteStoryboardSkinModeExt(JsonObject modeExt, ChartMetadata metadata)
+    {
+        if (string.IsNullOrWhiteSpace(metadata.StoryboardSkinFile)) modeExt.Remove("skin");
+        else modeExt["skin"] = metadata.StoryboardSkinFile;
+    }
 
     private static JsonObject Without(JsonObject source, params string[] knownNames)
     {

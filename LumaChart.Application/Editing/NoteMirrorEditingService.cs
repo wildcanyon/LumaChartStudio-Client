@@ -55,6 +55,19 @@ public static class NoteMirrorEditingService
         if (note.RmKind.HasValue || note.UnknownData?["luma_rm"] is JsonObject)
             return true;
         if (note.VividBackground) return true;
+        // Mask/tint shapes and left/right flick arrows must flip even when the
+        // mirrored lane happens to be the same column (e.g. even-width layouts).
+        if (note.VividType is 30 or 31) return true;
+        if (note.VividType == 13 && note.VividDirection is 0 or 1) return true;
+        if (HasQuarterGeometry(note)) return true;
+        if (note.VividType == 20)
+        {
+            // SDVX arcs live at free X: mirroring them means mirroring the two
+            // endpoints around the track centre (0.5), not just the lane field.
+            if (double.IsFinite(note.BgStartX) && Math.Abs((1.0 - note.BgStartX) - note.BgStartX) > 1e-9) return true;
+            if (double.IsFinite(note.BgEndX) && Math.Abs((1.0 - note.BgEndX) - note.BgEndX) > 1e-9) return true;
+            return false;
+        }
         var sourceColumn = note.IsDraft ? note.DraftColumn : note.Lane;
         var targetColumn = keyCount - VividWidth(note) - sourceColumn;
         return targetColumn >= 0 && targetColumn < keyCount
@@ -85,7 +98,7 @@ public static class NoteMirrorEditingService
         // converting back to RM restores the mirrored Flick/polyline.
         if (note.UnknownData?["luma_rm"] is JsonObject backup)
             MirrorRmBackup(backup);
-        if (note.VividBackground)
+        if (note.VividBackground || note.VividType == 20)
         {
             if (note.BgNodes is { Count: > 0 } bgNodes)
             {
@@ -95,6 +108,44 @@ public static class NoteMirrorEditingService
             if (double.IsFinite(note.BgStartX)) note.BgStartX = 1.0 - note.BgStartX;
             if (double.IsFinite(note.BgEndX)) note.BgEndX = 1.0 - note.BgEndX;
         }
+        if (note.VividType == 20)
+        {
+            // Recompute the storage lane from the mirrored centre X; applying the
+            // generic lane mirror here would move a symmetric arc to the wrong
+            // column (or leave X untouched, which made 镜像 look like a no-op).
+            var sx = double.IsFinite(note.BgStartX) ? note.BgStartX : 0.5;
+            var ex = double.IsFinite(note.BgEndX) ? note.BgEndX : sx;
+            note.Lane = Math.Clamp((int)Math.Floor(((sx + ex) / 2.0) * 4.0), 0, 3);
+            note.IsDraft = false;
+            note.DraftColumn = 0;
+            return;
+        }
+
+        // Flick arrows and mask/tint triangles mirror left <-> right.
+        if (note.VividType == 13 && note.VividDirection is 0 or 1)
+            note.VividDirection ^= 1;
+        if (note.VividType is 30 or 31)
+        {
+            note.VividDirection = note.VividDirection switch
+            {
+                1 => 3, 2 => 4, 3 => 1, 4 => 2,
+                _ => note.VividDirection
+            };
+        }
+
+        // Arbitrary-placement decorations store their free horizontal center in
+        // normalized track units; mirror that directly before the lane logic.
+        if (note.VividType is 30 or 31 && note.BgFreeBounds && double.IsFinite(note.BgStartX))
+        {
+            note.BgStartX = 1.0 - note.BgStartX;
+            if (double.IsFinite(note.BgEndX)) note.BgEndX = 1.0 - note.BgEndX;
+            return;
+        }
+
+        // Quarter-lane geometry is mirrored in the full 4*keyCount slot grid, not
+        // by lane alone: this keeps custom-width notes/decorations attached to
+        // the reflected side and preserves their observed width.
+        if (TryMirrorQuarterGeometry(note, keyCount)) return;
 
         if (targetColumn >= 0 && targetColumn < keyCount)
         {
@@ -114,6 +165,58 @@ public static class NoteMirrorEditingService
     {
         if (note.VividWidth > 0) return Math.Clamp(note.VividWidth, 1, 4);
         return note.VividType is 1 or 7 or 8 ? 2 : 1;
+    }
+
+    private static bool HasQuarterGeometry(ChartNote note)
+    {
+        if (note.VividBackground || note.VividType == 20) return false;
+        if (note.VividSubWidth > 0) return true;
+        if (note.VividType is 30 or 31) return note.VividSubColumn >= 0;
+        return VividWidth(note) <= 1 && note.VividSubColumn >= 0;
+    }
+
+    /// <summary>
+    /// Mirrors a note whose horizontal start/width are stored in quarter-lane
+    /// slots. Returns false for ordinary lane-width notes (handled by the caller
+    /// so their whole-lane span can be mirrored directly).
+    /// </summary>
+    private static bool TryMirrorQuarterGeometry(ChartNote note, int keyCount)
+    {
+        if (note.IsDraft || note.OverflowColumn != 0) return false;
+        if (note.VividSubWidth <= 0 &&
+            !(note.VividType is 30 or 31 && note.VividSubColumn >= 0) &&
+            !(VividWidth(note) <= 1 && note.VividSubColumn >= 0))
+            return false;
+
+        var totalSlots = Math.Max(4, keyCount * 4);
+        var lane = Math.Clamp(note.Lane, 0, Math.Max(0, keyCount - 1));
+        if (note.VividType == 30 || note.VividType == 31)
+        {
+            // Legacy decorations without sub data already went through the
+            // whole-lane path; those with sub data start at sub (default 0).
+            var start = note.Lane * 4 + (note.VividSubColumn >= 0 ? note.VividSubColumn : 0);
+            var width = note.VividSubWidth > 0 ? note.VividSubWidth : 1;
+            start = Math.Clamp(start, 0, Math.Max(0, totalSlots - 1));
+            width = Math.Clamp(width, 1, Math.Max(1, totalSlots - start));
+            var mirrored = totalSlots - (start + width);
+            note.Lane = mirrored / 4;
+            note.VividSubColumn = mirrored % 4;
+            note.VividSubWidth = width;
+        }
+        else
+        {
+            var start = lane * 4 + (note.VividSubColumn >= 0 ? note.VividSubColumn : 1);
+            var width = note.VividSubWidth > 0 ? note.VividSubWidth : 1;
+            start = Math.Clamp(start, 0, Math.Max(0, totalSlots - 1));
+            width = Math.Clamp(width, 1, Math.Max(1, totalSlots - start));
+            var mirrored = totalSlots - (start + width);
+            note.Lane = mirrored / 4;
+            note.VividSubColumn = mirrored % 4;
+            if (note.VividSubWidth > 0) note.VividSubWidth = width;
+        }
+        note.IsDraft = false;
+        note.DraftColumn = 0;
+        return true;
     }
 
     private static void MirrorRmBackup(JsonObject backup)

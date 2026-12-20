@@ -1,9 +1,9 @@
-﻿# LumaChart Studio
+# LumaChart Studio
 
 > **This is a modified fork, not the upstream project.** It is not affiliated
 > with or endorsed by the original authors. Upstream:
 > [cux-rn/LumaChartStudio-Client](https://github.com/cux-rn/LumaChartStudio-Client).
-> Wildcanyon fork version: `wildcanyon.0.1` — By wildcanyon，基于Kusb123的改版制作。
+> Wildcanyon fork version: `wildcanyon.0.2.0` — By wildcanyon，基于Kusb123的改版制作。
 > Kusb123 fork: [kusb114514/LumaChartStudio-Client](https://github.com/kusb114514/LumaChartStudio-Client)
 > (`CHANGELOG-kusb.md`). What this fork changes (1–20K, RM Free, 4KSP, VSM/SV,
 > wildcanyonSV, ...): [`CHANGELOG-wildcanyon.md`](CHANGELOG-wildcanyon.md).

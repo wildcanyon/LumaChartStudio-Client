@@ -528,7 +528,7 @@ internal sealed class PlaytestWindow : PlatformWindow
         ToolTip.SetTip(autoPlay, "自动以 BEST 判定演奏谱面；关闭后使用按键手动测试");
         settingsPanel.Children.Add(autoPlay);
         settingsPanel.Children.Add(Label("Note 样式"));
-        style = new ComboBox
+        style = new LumaComboBox
         {
             ItemsSource = new[] { "砖", "球" },
             Margin = new Thickness(0, 3, 0, 9)
@@ -1284,9 +1284,15 @@ internal sealed class PlaytestWindow : PlatformWindow
                    Math.Abs(notes[autoSoundIndex].StartMilliseconds - chordMilliseconds) <= .5);
             if (wallDelay < -100) continue;
             var voiceCount = 0;
+            var vividChart = session.Document.IsVivid4Ksp;
             for (var index = chordStart; index < autoSoundIndex; index++)
-                if (!notes[index].Completed)
-                    voiceCount++;
+            {
+                if (notes[index].Completed) continue;
+                // Honour the per-note Key-sound switch (SDVX arcs/big notes as
+                // well as background decorations) instead of playing every note.
+                if (vividChart && !notes[index].Note.VividPlaySound) continue;
+                voiceCount++;
+            }
             if (voiceCount == 0) continue;
             var gain = Math.Min(
                 1.5f,

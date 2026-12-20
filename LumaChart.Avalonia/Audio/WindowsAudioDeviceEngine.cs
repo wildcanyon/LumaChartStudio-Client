@@ -589,6 +589,10 @@ internal sealed class WindowsAudioDeviceEngine : IWindowsAudioDeviceEngine
                 musicProvider = createdRateProvider;
             }
 
+            // SDVX special audio effects (FX filters / laser gain / PEAK sweep)
+            // are applied to the music sample chain in real time; the provider
+            // passes through unchanged whenever no effect span is active.
+            musicProvider = new SdvxEffectAudioProvider(musicProvider, position.TotalSeconds, playbackRate);
             createdVolumeProvider = new VolumeSampleProvider(musicProvider) { Volume = volume };
             createdMixer = new QueuedOverlayMixerSampleProvider(
                 createdVolumeProvider,

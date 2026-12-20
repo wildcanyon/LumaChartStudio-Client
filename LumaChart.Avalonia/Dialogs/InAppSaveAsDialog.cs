@@ -81,7 +81,7 @@ internal sealed class InAppSaveAsDialog : PlatformWindow
         AutomationProperties.SetAutomationId(nameBox, NameBoxAutomationId);
         AutomationProperties.SetName(nameBox, "谱面文件名");
 
-        formatBox = new ComboBox
+        formatBox = new LumaComboBox
         {
             ItemsSource = new[] { "Malody 谱面 (.mc)", "osu!mania 谱面 (.osu)" },
             SelectedIndex = defaultExtension.Equals(".osu", StringComparison.OrdinalIgnoreCase)

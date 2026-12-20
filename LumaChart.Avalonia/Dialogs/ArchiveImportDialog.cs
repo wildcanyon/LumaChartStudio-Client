@@ -12,10 +12,11 @@ internal sealed class ArchiveImportDialog : WindowsWpf110ChoiceDialog<bool>
         int unsupportedCharts,
         int brokenCharts,
         double uiScale,
-        double fontScale)
+        double fontScale,
+        string? detectionSummary = null)
         : base(
             "谱包导入完成",
-            BuildMessage(destinationRoot, supportedCharts, unsupportedCharts, brokenCharts),
+            BuildMessage(destinationRoot, supportedCharts, unsupportedCharts, brokenCharts, detectionSummary),
             supportedCharts > 0
                 ? WindowsWpf110DialogTone.Question
                 : WindowsWpf110DialogTone.Information,
@@ -40,9 +41,13 @@ internal sealed class ArchiveImportDialog : WindowsWpf110ChoiceDialog<bool>
         string destinationRoot,
         int supportedCharts,
         int unsupportedCharts,
-        int brokenCharts)
+        int brokenCharts,
+        string? detectionSummary)
     {
-        var summary =
+        var summary = string.IsNullOrWhiteSpace(detectionSummary)
+            ? string.Empty
+            : "检测结果：" + detectionSummary + "\n\n";
+        summary +=
             AvaloniaLocalizationCatalog.Format("谱包已解压到当前曲库：\n{0}\n\n可编辑下落式键音谱面：{1:N0} 张", destinationRoot, supportedCharts);
         if (unsupportedCharts > 0)
             summary += AvaloniaLocalizationCatalog.Format("\n已忽略其他游玩模式：{0:N0} 张", unsupportedCharts);

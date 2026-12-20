@@ -45,7 +45,7 @@ internal sealed class SvTemplateWindow : PlatformWindow
     private readonly TextBox beatBox = new();
     private readonly TextBox lengthBox = new();
     private readonly TextBox targetBox = new();
-    private readonly ComboBox sampleBox = new();
+    private readonly LumaComboBox sampleBox = new();
     private readonly CheckBox replaceBox = new() { IsChecked = true, Foreground = TextBrush };
     private readonly CheckBox useMarksBox = new() { Foreground = TextBrush };
     private readonly TextBlock statsText = new();
@@ -454,7 +454,7 @@ internal sealed class SvTemplateWindow : PlatformWindow
         {
             case SvSlotKind.Curve:
                 {
-                    var combo = new ComboBox
+                    var combo = new LumaComboBox
                     {
                         ItemsSource = SvCurveLibrary.All.Select(SvCurveLibrary.Label).ToArray(),
                         SelectedIndex = Math.Clamp((int)Math.Round(slot.Default), 0, SvCurveLibrary.All.Count - 1),

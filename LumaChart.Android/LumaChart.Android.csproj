@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net10.0-android</TargetFramework>
@@ -8,8 +8,8 @@
     <LangVersion>latest</LangVersion>
     <ApplicationId>cc.lumachart.studio</ApplicationId>
     <ApplicationTitle>LumaChart Studio</ApplicationTitle>
-    <ApplicationVersion>13001</ApplicationVersion>
-    <ApplicationDisplayVersion>wildcanyon.0.1</ApplicationDisplayVersion>
+    <ApplicationVersion>13049</ApplicationVersion>
+    <ApplicationDisplayVersion>wildcanyon.0.2.0</ApplicationDisplayVersion>
     <AndroidPackageFormat>apk</AndroidPackageFormat>
     <AndroidEnableProfiledAot>false</AndroidEnableProfiledAot>
     <AndroidUseSharedRuntime>false</AndroidUseSharedRuntime>

@@ -21,6 +21,25 @@ public static class VividNoteVisuals
         return lane == 0 ? Color.Parse("#2140F5") : lane == 1 ? Color.Parse("#B52BE8") : Color.Parse("#EA1F37");
     }
 
+    /// <summary>
+    /// 1–20K experimental bumper palette: odd key counts color the true middle
+    /// lane purple and the rest left-blue/right-red; even counts split at the
+    /// middle boundary (left blue, right red). Self-coloring still overrides.
+    /// </summary>
+    public static Color BumperColorForLayout(int keyCount, int span, int lane)
+    {
+        keyCount = Math.Clamp(keyCount, 1, 20);
+        span = Math.Clamp(span, 1, 4);
+        if (keyCount % 2 == 1)
+        {
+            var middle = keyCount / 2;
+            if (lane <= middle && lane + span - 1 >= middle) return Color.Parse("#B52BE8");
+        }
+        return lane + span / 2.0 <= keyCount / 2.0
+            ? Color.Parse("#2140F5")
+            : Color.Parse("#EA1F37");
+    }
+
     public static Color HoldColor(int lane, int span) =>
         lane < 2 ? Color.Parse("#C3C8FF") : Color.Parse("#FFC2D2");
 

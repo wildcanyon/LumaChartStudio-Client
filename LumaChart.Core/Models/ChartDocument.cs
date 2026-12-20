@@ -85,6 +85,10 @@ public sealed class ChartNote
     public int? VividType { get; set; }
     /// <summary>vivid/stasis lane span: 1..4 lanes covered by this note.</summary>
     public int VividWidth { get; set; }
+    /// <summary>Experimental 4KSP Luma-only quarter-lane placement (0..3 inside the parent lane).</summary>
+    public int VividSubColumn { get; set; } = -1;
+    /// <summary>Experimental 4KSP Luma-only horizontal stretch in quarter-lane slots (0 = default span).</summary>
+    public int VividSubWidth { get; set; }
     /// <summary>LumaChart/4KSP strict-style overlay (S): inner frame; single/hold exported as normal.</summary>
     public bool VividStrict { get; set; }
     /// <summary>LumaChart/4KSP mine style (B) for any span/kind.</summary>
@@ -101,6 +105,26 @@ public sealed class ChartNote
     public int VividDirection { get; set; }
     public double VividAngle { get; set; }
     public double VividCurve { get; set; }
+    /// <summary>Quick-decoration glyph rendered on a background decoration note (letter/digit/symbol).</summary>
+    public string VividGlyph { get; set; } = "";
+    /// <summary>Relative scale of <see cref="VividGlyph"/> (1 = one lane-height glyph).</summary>
+    public double VividGlyphScale { get; set; } = 1.0;
+    /// <summary>Horizontal stretch of a glyph (1 = natural aspect; independent of height scale).</summary>
+    public double VividGlyphScaleX { get; set; } = 1.0;
+    /// <summary>Glyph uses the angular, straight-edged style chosen in quick decoration placement.</summary>
+    public bool VividGlyphStraight { get; set; }
+    /// <summary>Explicit glyph font family chosen in quick decoration; empty = automatic CJK-aware fallback.</summary>
+    public string VividGlyphFontFamily { get; set; } = "";
+    /// <summary>Glyph rendering form: 0 = auto (outline geometry, fallback to colored text), 1 = geometry, 2 = colored text.</summary>
+    public int VividGlyphRenderMode { get; set; }
+    /// <summary>Multimedia decoration (VividType 40): base64 image/gif bytes embedded in the chart.</summary>
+    public string VividMediaData { get; set; } = "";
+    /// <summary>Original file name of the multimedia decoration, for display only.</summary>
+    public string VividMediaName { get; set; } = "";
+    /// <summary>Apply the decoration color as a tint over the multimedia image.</summary>
+    public bool VividMediaTint { get; set; }
+    /// <summary>Tint concentration percent (0..100).</summary>
+    public int VividMediaTintStrength { get; set; } = 100;
     public bool VividFlickGlobalColor { get; set; }
     public bool VividShowExLabel { get; set; } = true;
     /// <summary>Background shape node centers (0..1 across track; may exceed with free bounds).</summary>
@@ -112,9 +136,29 @@ public sealed class ChartNote
     public int BgCurveAfter { get; set; }
     public bool BgFreeBounds { get; set; }
     public List<VividBgNode>? BgNodes { get; set; }
+    /// <summary>SDVX arc (VividType 20): arbitrary X placement (else 8 half-lane slots).</summary>
+    public bool SdvxFreePlacement { get; set; }
+    /// <summary>SDVX arc (VividType 20): allow out-of-track X.</summary>
+    public bool SdvxOutOfBounds { get; set; }
+    /// <summary>SDVX arc (VividType 20): seamless chaining flag (Luma-only, never exported).</summary>
+    public bool SdvxSeamless { get; set; }
+    /// <summary>SDVX special audio effect preset id (see SdvxEffectCatalog).</summary>
+    public int SdvxEffect { get; set; }
+    /// <summary>SDVX effect strength percent (50..200, default 100).</summary>
+    public int SdvxEffectStrength { get; set; } = 100;
+    /// <summary>Bitmask of combined special audio effects (bit id = enabled).</summary>
+    public int SdvxEffectMask { get; set; }
+    /// <summary>SDVX arc width in lane units (default 0.5 lane = 8 adjacent arcs across 4 lanes).</summary>
+    public double SdvxWidthLanes { get; set; } = 0.5;
+    /// <summary>SDVX note opacity percent (default 50).</summary>
+    public int SdvxOpacity { get; set; } = 50;
+    /// <summary>Arcive arc curve type (B/S/SO/SI/SOSO/SISI/SISO/SOSI).</summary>
+    public string SdvxCurveType { get; set; } = "B";
+    /// <summary>Luma 4KSP experiment: absolute virtual column outside 0..KeyCount-1 (0 = regular).</summary>
+    public int OverflowColumn { get; set; }
     /// <summary>EX glowing note; exported by MalodyV as a strict two-lane bumper.</summary>
     public bool VividEx => VividType == 9;
-    /// <summary>Decorative transparent background note; not playable, dropped on export.</summary>
+    /// <summary>Decorative background note (VividType 10); multimedia uses the tint-note layer (VividType 40).</summary>
     public bool VividBackground => VividType == 10;
     public bool IsRmNote => RmKind.HasValue;
     public int EffectiveRmX(int keyCount) =>
@@ -159,6 +203,8 @@ public sealed class ChartNote
         RmKeysoundTail = RmKeysoundTail,
         VividType = VividType,
         VividWidth = VividWidth,
+        VividSubColumn = VividSubColumn,
+        VividSubWidth = VividSubWidth,
         VividStrict = VividStrict,
         VividMine = VividMine,
         VividColor = VividColor,
@@ -168,6 +214,16 @@ public sealed class ChartNote
         VividDirection = VividDirection,
         VividAngle = VividAngle,
         VividCurve = VividCurve,
+        VividGlyph = VividGlyph,
+        VividGlyphScale = VividGlyphScale,
+        VividGlyphScaleX = VividGlyphScaleX,
+        VividGlyphStraight = VividGlyphStraight,
+        VividGlyphFontFamily = VividGlyphFontFamily,
+        VividGlyphRenderMode = VividGlyphRenderMode,
+        VividMediaData = VividMediaData,
+        VividMediaName = VividMediaName,
+        VividMediaTint = VividMediaTint,
+        VividMediaTintStrength = VividMediaTintStrength,
         VividFlickGlobalColor = VividFlickGlobalColor,
         VividShowExLabel = VividShowExLabel,
         BgStartX = BgStartX,
@@ -178,6 +234,16 @@ public sealed class ChartNote
         BgCurveAfter = BgCurveAfter,
         BgFreeBounds = BgFreeBounds,
         BgNodes = BgNodes?.Select(node => node.Clone()).ToList(),
+        SdvxFreePlacement = SdvxFreePlacement,
+        SdvxOutOfBounds = SdvxOutOfBounds,
+        SdvxSeamless = SdvxSeamless,
+        SdvxEffect = SdvxEffect,
+        SdvxEffectStrength = SdvxEffectStrength,
+        SdvxEffectMask = SdvxEffectMask,
+        SdvxWidthLanes = SdvxWidthLanes,
+        SdvxOpacity = SdvxOpacity,
+        SdvxCurveType = SdvxCurveType,
+        OverflowColumn = OverflowColumn,
         UnknownData = UnknownData?.DeepClone().AsObject()
         , OnlineCreatorUserId = OnlineCreatorUserId
     };
@@ -194,6 +260,16 @@ public sealed class ChartMetadata
     public string AudioFile { get; set; } = "";
     public string CoverFile { get; set; } = "";
     public string BackgroundFile { get; set; } = "";
+    /// <summary>Malody .mc meta.video: background video file in the chart folder (key / RM modes).</summary>
+    public string VideoFile { get; set; } = "";
+    /// <summary>Malody .mc meta.bga: storyboard BGA script (.uis) in the chart folder (key / RM modes).</summary>
+    public string StoryboardFile { get; set; } = "";
+    /// <summary>Luma video alignment offset (ms): videoTime = chart/audioTime + offset, stored in meta._luma_video_offset.</summary>
+    public double VideoOffsetMs { get; set; }
+    /// <summary>ffmpeg-trimmed/padded copy of the background video used by the MalodyV playback skin (meta._luma_playback_video).</summary>
+    public string PlaybackVideoFile { get; set; } = "";
+    /// <summary>MalodyV .asm skin file (protobuf SkinFile) stored in meta.mode_ext.skin; carries storyboard layers for playback.</summary>
+    public string StoryboardSkinFile { get; set; } = "";
     public int PreviewTime { get; set; }
     /// <summary>Chart-level reference BPM used by editor metadata and speed compensation.</summary>
     public double Bpm { get; set; } = 120;
@@ -269,23 +345,37 @@ public sealed class ChartDocument
         Metadata.HpDrainRate = double.IsFinite(Metadata.HpDrainRate)
             ? Math.Clamp(Metadata.HpDrainRate, 0, 10)
             : 8;
-        if (IsVivid4Ksp) KeyCount = 4;
+        if (IsVivid4Ksp) KeyCount = Vivid?.Experimental1To20K == true ? Math.Clamp(KeyCount, 1, 20) : 4;
         Notes.RemoveAll(n => (!n.IsDraft && (n.Lane < 0 || n.Lane >= KeyCount)) || n.Beat.Value < 0);
         if (IsVivid4Ksp)
         {
-            KeyCount = 4;
+            if (Vivid?.Experimental1To20K != true) KeyCount = 4;
             foreach (var vividNote in Notes.Where(n => !n.IsDraft))
             {
                 var style = VividNoteStyle.FromNote(vividNote);
-                var needsEnd = style.Kind is 2 or 10 or 11;
-                if (needsEnd && (!vividNote.EndBeat.HasValue || vividNote.EndBeat.Value.CompareTo(vividNote.Beat) <= 0))
+                // 30/31 are track decoration strips (mask / tint). They use the
+                // same beat range model as holds so a dragged strip survives
+                // every Normalize/save round-trip instead of collapsing to one cell.
+                var needsEnd = style.Kind is 2 or 10 or 11 or 20 or 22 or 30 or 31 or 40;
+                if (needsEnd && (!vividNote.EndBeat.HasValue || vividNote.EndBeat.Value.CompareTo(vividNote.Beat) < 0
+                                 || (style.Kind is not (20 or 22) && vividNote.EndBeat.Value.CompareTo(vividNote.Beat) == 0)))
                 {
                     if (style.Kind == 2)
                         style = style with { Kind = 0, Hold = false };
+                    else if (style.Kind is 20 or 22)
+                    {
+                        // Horizontal SDVX arcs legitimately have EndBeat == Beat;
+                        // only a missing or backwards end is repaired.
+                        vividNote.EndBeat = vividNote.EndBeat.HasValue
+                            ? vividNote.Beat
+                            : BeatPosition.FromDouble(vividNote.Beat.Value + 0.25);
+                    }
                     else
                         vividNote.EndBeat = BeatPosition.FromDouble(vividNote.Beat.Value + 0.25);
                 }
-                if (!needsEnd) vividNote.EndBeat = null;
+                // SDVX arcs (20) allow horizontal endBeat == beat; big notes (21)
+                // are optional holds, so their EndBeat must survive normalization.
+                if (!needsEnd && style.Kind != 21) vividNote.EndBeat = null;
                 // 左右染色 is a chart-wide switch for ordinary single notes:
                 // every single note follows Vivid.SingleSideColor instead of a
                 // stale per-note copy.
@@ -303,18 +393,92 @@ public sealed class ChartDocument
                 vividNote.VividCurve = style.Curve;
                 vividNote.VividFlickGlobalColor = style.FlickGlobalColor;
                 vividNote.VividShowExLabel = style.ShowExLabel;
-                vividNote.VividAngle = 0;
-                vividNote.VividCurve = 0;
-                if (style.Kind == 10)
+                vividNote.VividAngle = style.Kind is 10 or 40 or 30 or 31 ? style.Angle : 0;
+                vividNote.VividCurve = style.Kind is 10 or 40 ? style.Curve : 0;
+                vividNote.SdvxFreePlacement = style.SdvxFreePlacement;
+                vividNote.SdvxOutOfBounds = style.SdvxOutOfBounds;
+                vividNote.SdvxSeamless = style.SdvxSeamless;
+                vividNote.SdvxEffect = style.SdvxEffect;
+                vividNote.SdvxEffectStrength = style.SdvxEffectStrength;
+                vividNote.SdvxEffectMask = style.EffectiveSdvxEffectMask;
+                vividNote.SdvxWidthLanes = style.SdvxWidthLanes;
+                vividNote.SdvxOpacity = style.SdvxOpacity;
+                vividNote.SdvxCurveType = style.SdvxCurveType;
+                if (style.Kind == 20) vividNote.VividColor = string.IsNullOrWhiteSpace(vividNote.VividColor) ? "#3EC7FF" : vividNote.VividColor;
+                if (style.Kind == 21) vividNote.VividColor = string.IsNullOrWhiteSpace(vividNote.VividColor) ? "#FF9A2E" : vividNote.VividColor;
+                if (style.Kind == 22) vividNote.VividColor = string.IsNullOrWhiteSpace(vividNote.VividColor) ? "#D58CFF" : vividNote.VividColor;
+                if (style.Kind == 23) vividNote.VividColor = string.IsNullOrWhiteSpace(vividNote.VividColor) ? "#8FE7FF" : vividNote.VividColor;
+                if (style.Kind is 20 or 22)
                 {
-                    var fallbackCenter = (vividNote.Lane + style.Width / 2.0) / 4.0;
-                    var fallbackWidth = style.Width / 4.0;
+                    var arcWidth = Math.Clamp(style.SdvxWidthLanes, 0.25, 4) / 4.0;
+                    if (!double.IsFinite(vividNote.BgStartX)) vividNote.BgStartX = 0.5;
+                    if (!double.IsFinite(vividNote.BgEndX)) vividNote.BgEndX = vividNote.BgStartX;
+                    vividNote.BgStartWidth = arcWidth;
+                    vividNote.BgEndWidth = arcWidth;
+                    vividNote.BgCurveBefore = 0;
+                    vividNote.BgCurveAfter = 0;
+                    vividNote.BgFreeBounds = style.SdvxOutOfBounds;
+                    vividNote.BgNodes = null;
+                    if (style.SdvxOutOfBounds)
+                    {
+                        vividNote.BgStartX = Math.Clamp(vividNote.BgStartX, -1, 2);
+                        vividNote.BgEndX = Math.Clamp(vividNote.BgEndX, -1, 2);
+                    }
+                    else
+                    {
+                        vividNote.BgStartX = Math.Clamp(vividNote.BgStartX, 0, 1);
+                        vividNote.BgEndX = Math.Clamp(vividNote.BgEndX, 0, 1);
+                    }
+                }
+                if (style.Kind == 21)
+                {
+                    vividNote.VividWidth = 2;
+                    vividNote.Lane = vividNote.Lane >= 2 ? 2 : 0;
+                }
+                if (style.Kind == 23)
+                {
+                    var skyWidth = Math.Clamp(style.SdvxWidthLanes, 0.25, 4) / 4.0;
+                    if (!double.IsFinite(vividNote.BgStartX)) vividNote.BgStartX = (vividNote.Lane + 0.5) / 4.0;
+                    if (vividNote.OverflowColumn != 0)
+                    {
+                        vividNote.BgStartX = Math.Clamp((vividNote.OverflowColumn + 0.5) / Math.Max(1, KeyCount), -1, 2);
+                    }
+                    else vividNote.BgStartX = Math.Clamp(vividNote.BgStartX, 0, 1);
+                    vividNote.BgEndX = vividNote.BgStartX;
+                    vividNote.BgStartWidth = skyWidth;
+                    vividNote.BgEndWidth = skyWidth;
+                    vividNote.BgFreeBounds = false;
+                    vividNote.BgNodes = null;
+                    vividNote.VividWidth = 1;
+                    vividNote.EndBeat = null;
+                    vividNote.Lane = Math.Clamp((int)Math.Floor(vividNote.BgStartX * 4), 0, 3);
+                    vividNote.SdvxFreePlacement = true;
+                    vividNote.SdvxOutOfBounds = false;
+                    vividNote.SdvxSeamless = false;
+                }
+                if (style.Kind is 10 or 40)
+                {
+                    // Background decorations on a virtual/overflow column keep
+                    // their own shape and center. Their coordinates are normalized
+                    // to the official track width (1.0) so the same nodes can span
+                    // regular and virtual columns without snapping one edge back
+                    // into the regular track.
+                    if (vividNote.OverflowColumn != 0) vividNote.BgFreeBounds = true;
+                    var keyCount = Math.Max(1, KeyCount);
+                    var overflowCenter = (vividNote.OverflowColumn + 0.5) / keyCount;
+                    var fallbackCenter = vividNote.OverflowColumn != 0
+                        ? overflowCenter
+                        : (vividNote.Lane + style.Width / 2.0) / keyCount;
+                    var fallbackWidth = vividNote.OverflowColumn != 0
+                        ? 1.0 / keyCount
+                        : style.Width / keyCount;
                     if (!double.IsFinite(vividNote.BgStartX)) vividNote.BgStartX = fallbackCenter;
                     if (!double.IsFinite(vividNote.BgEndX)) vividNote.BgEndX = vividNote.BgStartX;
                     if (!double.IsFinite(vividNote.BgStartWidth)) vividNote.BgStartWidth = fallbackWidth;
                     if (!double.IsFinite(vividNote.BgEndWidth)) vividNote.BgEndWidth = vividNote.BgStartWidth;
                     vividNote.BgStartWidth = Math.Clamp(vividNote.BgStartWidth, 0.02, 4);
                     vividNote.BgEndWidth = Math.Clamp(vividNote.BgEndWidth, 0.02, 4);
+                    var (minBgX, maxBgX) = VividChartData.BackgroundCenterBounds(keyCount);
                     if (!vividNote.BgFreeBounds)
                     {
                         vividNote.BgStartX = Math.Clamp(vividNote.BgStartX, 0, 1);
@@ -324,8 +488,8 @@ public sealed class ChartDocument
                     }
                     else
                     {
-                        vividNote.BgStartX = Math.Clamp(vividNote.BgStartX, -1, 2);
-                        vividNote.BgEndX = Math.Clamp(vividNote.BgEndX, -1, 2);
+                        vividNote.BgStartX = Math.Clamp(vividNote.BgStartX, minBgX, maxBgX);
+                        vividNote.BgEndX = Math.Clamp(vividNote.BgEndX, minBgX, maxBgX);
                     }
                     vividNote.BgCurveBefore = Math.Clamp(vividNote.BgCurveBefore, 0, 6);
                     vividNote.BgCurveAfter = Math.Clamp(vividNote.BgCurveAfter, 0, 6);
@@ -358,7 +522,7 @@ public sealed class ChartDocument
                         var node = validNodes[ni];
                         node.Width = Math.Clamp(node.Width, 0.02, vividNote.BgFreeBounds ? 4 : 1);
                         if (vividNote.BgFreeBounds)
-                            node.X = Math.Clamp(node.X, -1, 2);
+                            node.X = Math.Clamp(node.X, minBgX, maxBgX);
                         else
                         {
                             var half = node.Width / 2;
@@ -395,13 +559,28 @@ public sealed class ChartDocument
                         vividNote.BgCurveAfter = validNodes[^1].CurveAfter;
                     }
                 }
-                vividNote.Lane = Math.Clamp(vividNote.Lane, 0, 4 - style.Width);
+                var regularLane = Math.Clamp(vividNote.Lane, 0, Math.Max(0, KeyCount - style.Width));
+                vividNote.Lane = vividNote.OverflowColumn != 0 ? Math.Clamp(regularLane, 0, Math.Max(0, KeyCount - 1)) : regularLane;
+                if (vividNote.VividType == 23 && vividNote.OverflowColumn != 0)
+                    vividNote.BgStartX = Math.Clamp((vividNote.OverflowColumn + 0.5) / Math.Max(1, KeyCount), -1, 2);
             }
         }
         foreach (var note in Notes)
         {
             if (note.IsDraft) note.DraftColumn = Math.Clamp(note.DraftColumn, -64, KeyCount + 63);
-            if (note.EndBeat.HasValue && note.EndBeat.Value.CompareTo(note.Beat) <= 0) note.EndBeat = null;
+            if (note.EndBeat.HasValue && note.EndBeat.Value.CompareTo(note.Beat) <= 0)
+            {
+                if (IsVivid4Ksp && note.VividType is 20 or 22)
+                {
+                    // Horizontal SDVX arcs: EndBeat may equal Beat (zero beat
+                    // duration, pure X movement); only backwards ends are repaired.
+                    if (note.EndBeat.Value.CompareTo(note.Beat) < 0) note.EndBeat = note.Beat;
+                }
+                else
+                {
+                    note.EndBeat = null;
+                }
+            }
             note.Volume = Math.Clamp(note.Volume, 0, 100);
             note.Group = Math.Clamp(note.Group, 0, ushort.MaxValue);
             if (note.RmKind.HasValue)

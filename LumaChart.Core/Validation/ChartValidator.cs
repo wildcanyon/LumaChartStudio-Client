@@ -87,7 +87,7 @@ public static class ChartValidator
     {
         var issues = new List<ChartIssue>();
         foreach (var group in document.Notes
-                     .Where(note => !note.IsDraft && !note.VividBackground)
+                     .Where(note => !note.IsDraft && !note.VividBackground && note.VividType != 23 && note.OverflowColumn == 0)
                      .GroupBy(note => (
                          note.Beat,
                          End: note.EndBeat,
@@ -103,6 +103,26 @@ public static class ChartValidator
                 group.Key.Lane,
                 group.Select(note => note.Id).ToArray(),
                 $"第 {group.Key.Lane + 1} 轨（宽 {group.Key.Width}）在 {group.Key.Beat} 存在完全重叠 Note（部分重叠与背景装饰不算）"));
+        }
+        // Sky notes (VividType 23) are free-X notes: they ignore all lane/other-note
+        // overlap rules, and only count as overlapping when beat + free X + width
+        // are all identical (completely overlapping).
+        foreach (var group in document.Notes
+                     .Where(note => !note.IsDraft && note.VividType == 23 && note.OverflowColumn == 0)
+                     .GroupBy(note => (
+                         note.Beat,
+                         X: Math.Round(double.IsFinite(note.BgStartX) ? note.BgStartX : (note.Lane + 0.5) / 4.0, 4),
+                         Width: Math.Round(note.SdvxWidthLanes, 2)))
+                     .Where(group => group.Count() > 1)
+                     .OrderBy(group => group.Key.Beat.Value)
+                     .ThenBy(group => group.Key.X))
+        {
+            issues.Add(new ChartIssue(
+                ChartIssueKind.OverlappingNotes,
+                group.Key.Beat,
+                Math.Clamp((int)Math.Floor(group.Key.X * 4), 0, 3),
+                group.Select(note => note.Id).ToArray(),
+                $"第 {group.Key.Beat} 的 X={group.Key.X:0.####} 存在完全重叠的天键（其它天键/普通音符重叠不参与判定）"));
         }
         return issues.OrderBy(issue => issue.Beat.Value).ThenBy(issue => issue.Lane).ToArray();
     }

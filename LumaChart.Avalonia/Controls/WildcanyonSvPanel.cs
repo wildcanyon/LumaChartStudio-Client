@@ -5,6 +5,7 @@ using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Threading;
 using LumaChart.Application.Editing;
 using LumaChart.Core.Effects;
 using LumaChart.Core.Models;
@@ -34,8 +35,8 @@ internal sealed class WildcanyonSvPanel : UserControl
     private readonly Func<double> currentBeatProvider;
     private readonly double fontScale;
     private readonly Action? onChanged;
-    private readonly ComboBox categoryCombo = new();
-    private readonly ComboBox templateCombo = new();
+    private readonly LumaComboBox categoryCombo = new();
+    private readonly LumaComboBox templateCombo = new();
     private readonly StackPanel paramHost = new() { Spacing = 4 };
     private readonly TextBlock modeText = new();
     private readonly TextBlock rangeText = new();
@@ -85,6 +86,11 @@ internal sealed class WildcanyonSvPanel : UserControl
 
     private void OnSessionChanged(object? sender, EventArgs e)
     {
+        if (!Dispatcher.UIThread.CheckAccess())
+        {
+            Dispatcher.UIThread.Post(() => OnSessionChanged(sender, e));
+            return;
+        }
         if (!IsVisible) return;
         UpdateInfo();
     }

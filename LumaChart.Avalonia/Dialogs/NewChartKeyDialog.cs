@@ -17,7 +17,7 @@ internal sealed class NewChartKeyDialog : PlatformWindow
         CanResize = false;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         Background = new SolidColorBrush(Color.Parse("#161B1F"));
-        var combo = new ComboBox
+        var combo = new LumaComboBox
         {
             ItemsSource = Enumerable.Range(1, 20).Select(k => $"{k}K").ToArray(),
             SelectedIndex = Math.Clamp(defaultKeyCount, 1, 20) - 1,

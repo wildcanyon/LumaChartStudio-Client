@@ -110,7 +110,14 @@ internal sealed class WindowsKeySoundPlaybackCoordinator
         {
             if ((noteIndex++ & 255) == 0) cancellationToken.ThrowIfCancellationRequested();
             if (note.IsDraft || hiddenGroups.Contains(note.Group)) continue;
-            if (document.IsVivid4Ksp && note.VividBackground && !note.VividPlaySound) continue;
+            // Key-sound switch applies to every 4KSP note kind that carries one
+            // (background decorations, mask/tint decorations, SDVX arcs and
+            // SDVX big/FX notes). With PlaySound=false the decoration itself is
+            // muted, exactly like a background decoration note.
+            if (document.IsVivid4Ksp && !note.VividPlaySound) continue;
+            // A SDVX arc is a continuous laser beam: only its start plays a key
+            // cue, not an extra "long note end" sound at its end beat.
+            var isSdvxArc = document.IsVivid4Ksp && note.VividType == 20;
 
             var noteSound = ResolveExistingReference(note.Sound, sourceDirectory, fileExists);
             var preset = noteSound == null ? globalPreset : KeySoundPreset.Custom;
@@ -159,7 +166,7 @@ internal sealed class WindowsKeySoundPlaybackCoordinator
                         customFilePath,
                         gain),
                     planned.Count));
-                if (options.PlayLongNoteEndSound && note.EndBeat.HasValue)
+                if (options.PlayLongNoteEndSound && note.EndBeat.HasValue && !isSdvxArc)
                 {
                     planned.Add((
                         new WindowsKeySoundPlaybackEvent(

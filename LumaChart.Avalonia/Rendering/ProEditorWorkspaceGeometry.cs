@@ -60,7 +60,7 @@ public static class ProEditorWorkspaceGeometry
     public static int GetColumn(ChartNote note)
     {
         ArgumentNullException.ThrowIfNull(note);
-        return note.IsDraft ? note.DraftColumn : note.Lane;
+        return note.IsDraft ? note.DraftColumn : note.OverflowColumn != 0 ? note.OverflowColumn : note.Lane;
     }
 
     public static bool IsOfficialColumn(int column, int keyCount) =>

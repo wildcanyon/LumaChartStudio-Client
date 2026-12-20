@@ -63,7 +63,7 @@ internal static class ChartFullPackageExportService
     /// </summary>
     internal const long MaximumPackageResourceBytes = 2L * 1024 * 1024 * 1024;
 
-    internal static Task<ChartFullPackageExportResult> ExportAsync(
+    internal static async Task<ChartFullPackageExportResult> ExportAsync(
         ChartFullPackageExportRequest request,
         Action<ChartFullPackageExportProgress>? progress = null,
         CancellationToken cancellationToken = default)
@@ -75,6 +75,12 @@ internal static class ChartFullPackageExportService
         ArgumentException.ThrowIfNullOrWhiteSpace(request.SessionScratchRoot);
         if (string.IsNullOrWhiteSpace(request.Document.FilePath))
             throw new InvalidOperationException("请先保存谱面再导出。");
+        if (request.Format == ChartFullPackageExportFormat.Malody)
+        {
+            // MalodyV ignores _luma_video_offset and needs info.asm + info.json:
+            // bake the aligned video/write the skin before freezing the snapshot.
+            await ChartPlaybackSkinWriter.ApplyExportAsync(request.Document, cancellationToken).ConfigureAwait(false);
+        }
 
         // Freeze the committed caller-owned state before moving work off the UI
         // thread. Both serializers normalize their input and set FilePath, so only
@@ -86,7 +92,7 @@ internal static class ChartFullPackageExportService
         var destinationArchivePath = Path.GetFullPath(request.DestinationArchivePath);
         var sessionScratchRoot = Path.GetFullPath(request.SessionScratchRoot);
 
-        return Task.Run(
+        return await Task.Run(
             () => ExportCore(
                 snapshot,
                 workingChartPath,
@@ -98,7 +104,7 @@ internal static class ChartFullPackageExportService
                 request.OsuHpDrainRate,
                 progress,
                 cancellationToken),
-            cancellationToken);
+            cancellationToken).ConfigureAwait(false);
     }
 
     private static ChartFullPackageExportResult ExportCore(
@@ -285,6 +291,52 @@ internal static class ChartFullPackageExportService
             sharedResources,
             budget,
             referencedResourcesOnly);
+        document.Metadata.VideoFile = NormalizeReference(
+            document.Metadata.VideoFile,
+            workingChartPath,
+            outputFolder,
+            required: false,
+            copiedResourceRoot,
+            sharedResources,
+            budget,
+            referencedResourcesOnly);
+        document.Metadata.StoryboardFile = NormalizeReference(
+            document.Metadata.StoryboardFile,
+            workingChartPath,
+            outputFolder,
+            required: false,
+            copiedResourceRoot,
+            sharedResources,
+            budget,
+            referencedResourcesOnly);
+        document.Metadata.StoryboardSkinFile = NormalizeReference(
+            document.Metadata.StoryboardSkinFile,
+            workingChartPath,
+            outputFolder,
+            required: false,
+            copiedResourceRoot,
+            sharedResources,
+            budget,
+            referencedResourcesOnly);
+        // MalodyV also requires the companion info.json next to info.asm.
+        NormalizeReference(
+            "info.json",
+            workingChartPath,
+            outputFolder,
+            required: false,
+            copiedResourceRoot,
+            sharedResources,
+            budget,
+            referencedResourcesOnly);
+        document.Metadata.PlaybackVideoFile = NormalizeReference(
+            document.Metadata.PlaybackVideoFile,
+            workingChartPath,
+            outputFolder,
+            required: false,
+            copiedResourceRoot,
+            sharedResources,
+            budget,
+            referencedResourcesOnly);
         foreach (var note in document.Notes.Where(note => !string.IsNullOrWhiteSpace(note.Sound)))
         {
             note.Sound = NormalizeReference(
@@ -315,6 +367,34 @@ internal static class ChartFullPackageExportService
         {
             if (required) throw new FileNotFoundException("找不到谱面引用的资源。", reference);
             return string.Empty;
+        }
+
+        // Playback skin pair + baked video are loaded by MalodyV under fixed
+        // names (info.asm / info.json / luma_aligned_video.mp4). When exporting
+        // from the working cache, CopyResourceTree may already have staged an
+        // older info.asm (or aligned video) copied from the source chart folder.
+        // Normalizing the cache copy with UniqueFile used to produce info_3.asm
+        // and luma_aligned_video_2.mp4; info_3.asm still referenced the OLD
+        // luma_aligned_video.mp4 internally, so MalodyV played the unaligned
+        // video even though the chart metadata pointed at a fresh file. Always
+        // overwrite the canonical trio as one consistent set instead.
+        var canonicalPlayback = VideoAlignmentService.CanonicalPlaybackAssetName(Path.GetFileName(resolved));
+        if (canonicalPlayback != null)
+        {
+            var canonicalTarget = Path.GetFullPath(Path.Combine(outputFolder, canonicalPlayback));
+            if (!IsStrictDescendant(outputFolder, canonicalTarget))
+                throw new InvalidOperationException("A playback asset escaped the export staging directory.");
+            var comparison = OperatingSystem.IsWindows()
+                ? StringComparison.OrdinalIgnoreCase
+                : StringComparison.Ordinal;
+            if (!string.Equals(Path.GetFullPath(resolved), canonicalTarget, comparison))
+            {
+                budget.Reserve(new FileInfo(resolved).Length);
+                Directory.CreateDirectory(outputFolder);
+                File.Copy(resolved, canonicalTarget, overwrite: true);
+            }
+            sharedResources[resolved] = canonicalPlayback;
+            return canonicalPlayback;
         }
 
         if (IsStrictDescendant(copiedResourceRoot, resolved))
@@ -525,6 +605,10 @@ internal static class ChartFullPackageExportService
         var meta = root?["meta"] as JsonObject;
         Add(meta?["cover"]);
         Add(meta?["background"]);
+        Add(meta?["video"]);
+        Add(meta?["_luma_playback_video"]);
+        Add(meta?["bga"]);
+        Add((meta?["mode_ext"] as JsonObject)?["skin"]);
         Add((meta?["song"] as JsonObject)?["file"]);
         if (root?["note"] is JsonArray notes)
             foreach (var note in notes.OfType<JsonObject>())

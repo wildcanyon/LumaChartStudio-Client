@@ -590,8 +590,16 @@ public static class BasicChartEditingService
         var sourceMinimumLane = clipboard.Notes.Min(note => note.Lane);
         var sourceMinimumBeat = clipboard.Notes.Select(note => note.Beat)
             .Aggregate((left, right) => left.CompareTo(right) <= 0 ? left : right);
+        var isVivid = session.Document.IsVivid4Ksp;
         var existing = session.Document.Notes.Where(note => !note.IsDraft)
-            .Select(note => (note.Lane, Beat: Math.Round(note.Beat.Value, 7)))
+            .Select(note => (note.Lane, Beat: Math.Round(note.Beat.Value, 7),
+                Kind: isVivid ? note.VividType ?? 0 : 0,
+                ArcX: isVivid && note.VividType is 20 or 22 or 23 && double.IsFinite(note.BgStartX)
+                    ? (int)Math.Round(note.BgStartX * 4096) : 0,
+                ArcEndX: isVivid && note.VividType is 20 or 22 && double.IsFinite(note.BgEndX)
+                    ? (int)Math.Round(note.BgEndX * 4096) : 0,
+                ArcColor: isVivid && note.VividType is 20 or 22 or 23 ? (note.VividColor ?? "").ToUpperInvariant() : "",
+                End: isVivid && note.VividType is 20 or 21 or 22 ? note.EndBeat : null))
             .ToHashSet();
         var copies = new List<ChartNote>();
         foreach (var source in clipboard.Notes)
@@ -603,14 +611,22 @@ public static class BasicChartEditingService
             // figures onto a coarser grid, and two notes landing on one cell then
             // made the second one disappear as a "collision".
             var beat = OffsetExact(anchorBeat, source.Beat, sourceMinimumBeat);
-            if (!existing.Add((lane, Math.Round(beat.Value, 7)))) continue;
+            var endBeat = source.EndBeat.HasValue
+                ? OffsetExact(anchorBeat, source.EndBeat.Value, sourceMinimumBeat)
+                : (BeatPosition?)null;
+            var arcKeyX = isVivid && source.VividType is 20 or 22 or 23 && double.IsFinite(source.BgStartX)
+                ? (int)Math.Round(source.BgStartX * 4096) : 0;
+            var arcKeyEndX = isVivid && source.VividType is 20 or 22 && double.IsFinite(source.BgEndX)
+                ? (int)Math.Round(source.BgEndX * 4096) : 0;
+            var arcColor = isVivid && source.VividType is 20 or 22 or 23 ? (source.VividColor ?? "").ToUpperInvariant() : "";
+            if (!existing.Add((lane, Math.Round(beat.Value, 7),
+                    Kind: isVivid ? source.VividType ?? 0 : 0, ArcX: arcKeyX, ArcEndX: arcKeyEndX, ArcColor: arcColor,
+                    End: isVivid && source.VividType is 20 or 21 or 22 ? endBeat : null))) continue;
             var copy = source.Clone();
             copy.Id = Guid.NewGuid();
             copy.Lane = lane;
             copy.Beat = beat;
-            copy.EndBeat = source.EndBeat.HasValue
-                ? OffsetExact(anchorBeat, source.EndBeat.Value, sourceMinimumBeat)
-                : null;
+            copy.EndBeat = endBeat;
             copy.OnlineCreatorUserId = 0;
             copies.Add(copy);
         }

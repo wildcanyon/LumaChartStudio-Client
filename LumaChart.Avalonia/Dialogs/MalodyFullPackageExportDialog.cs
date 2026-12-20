@@ -211,7 +211,7 @@ internal sealed class ChartExportDialog : PlatformWindow
         body.Children.Add(summary);
 
         body.Children.Add(CreateLabel("目标格式", fontScale));
-        formatBox = new ComboBox
+        formatBox = new LumaComboBox
         {
             Height = WindowsChartExportDialogParityPolicy.ComboBoxHeight,
             MinHeight = 0,
@@ -287,7 +287,7 @@ internal sealed class ChartExportDialog : PlatformWindow
         AutomationProperties.SetAutomationId(osuDifficultyPanel, "Export.MalodyFullPackage.Dialog.OsuDifficultyPanel");
         body.Children.Add(osuDifficultyPanel);
         body.Children.Add(CreateLabel("导出方式", fontScale));
-        modeBox = new ComboBox
+        modeBox = new LumaComboBox
         {
             Height = WindowsChartExportDialogParityPolicy.ComboBoxHeight,
             MinHeight = 0,

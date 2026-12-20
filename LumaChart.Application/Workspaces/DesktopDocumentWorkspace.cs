@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using LumaChart.Application.Editing;
+using LumaChart.Application.Exporting;
 using LumaChart.Core.IO;
 using LumaChart.Core.Models;
 using LumaChart.Core.Validation;
@@ -2374,33 +2375,70 @@ internal static class DesktopChartAssetLocalizer
             // silently repoint a chart that was only temporarily incomplete.
             if (source == null) return reference;
             if (localized.TryGetValue(source, out var existing)) return existing;
-            if (IsInside(targetFolder, source))
+
+            // Keep the reference's folder structure (for example "audio/song.ogg")
+            // instead of flattening it into the target folder's root.
+            var originalFolder = Path.GetDirectoryName(Path.GetFullPath(originalChartPath!))!;
+            var preferredRelative = IsInside(targetFolder, source)
+                ? ToChartRelative(targetFolder, source)
+                : SafeRelativePath(Path.GetRelativePath(originalFolder, source));
+
+            // MalodyV always loads <chart folder>/info.asm and info.json, and
+            // Luma points at luma_aligned_video.mp4. These generated playback
+            // assets MUST replace the target's old copy. The generic unique-name
+            // allocator used to turn a changed info.asm into info_2.asm and leave
+            // the stale info.asm (and original video) active in MalodyV. It also
+            // missed info.json entirely, so healed caches had a skin pair mismatch.
+            var canonicalPlaybackName = VideoAlignmentService.CanonicalPlaybackAssetName(Path.GetFileName(preferredRelative));
+            if (canonicalPlaybackName == null && IsInside(targetFolder, source))
             {
                 var relative = ToChartRelative(targetFolder, source);
                 localized[source] = relative;
                 return relative;
             }
+            if (canonicalPlaybackName != null) preferredRelative = canonicalPlaybackName;
 
-            // Keep the reference's folder structure (for example "audio/song.ogg")
-            // instead of flattening it into the target folder's root.
-            var originalFolder = Path.GetDirectoryName(Path.GetFullPath(originalChartPath!))!;
-            var preferredRelative = SafeRelativePath(Path.GetRelativePath(originalFolder, source));
-            var destination = await SelectDestinationAsync(
+            if (canonicalPlaybackName != null)
+            {
+                var destination = Path.Combine(targetFolder, canonicalPlaybackName);
+                if (Directory.Exists(destination))
+                    throw new IOException("The playback asset path is occupied by a directory: " + destination);
+                if (!PathComparer.Equals(Path.GetFullPath(source), Path.GetFullPath(destination)) &&
+                    (!File.Exists(destination) ||
+                     !await FilesEqualAsync(source, destination, cancellationToken).ConfigureAwait(false)))
+                    await CopyAtomicAsync(source, destination, cancellationToken, overwrite: true).ConfigureAwait(false);
+                var result = ToChartRelative(targetFolder, destination);
+                localized[source] = result;
+                return result;
+            }
+
+            var selectedDestination = await SelectDestinationAsync(
                 targetFolder,
                 preferredRelative,
                 source,
                 cancellationToken).ConfigureAwait(false);
-            if (!File.Exists(destination))
-                await CopyAtomicAsync(source, destination, cancellationToken).ConfigureAwait(false);
-            var result = ToChartRelative(targetFolder, destination);
-            localized[source] = result;
-            return result;
+            if (!File.Exists(selectedDestination))
+                await CopyAtomicAsync(source, selectedDestination, cancellationToken).ConfigureAwait(false);
+            var selectedResult = ToChartRelative(targetFolder, selectedDestination);
+            localized[source] = selectedResult;
+            return selectedResult;
         }
 
         document.Metadata.AudioFile = await LocalizeReferenceAsync(document.Metadata.AudioFile).ConfigureAwait(false);
         document.Metadata.CoverFile = await LocalizeReferenceAsync(document.Metadata.CoverFile).ConfigureAwait(false);
         document.Metadata.BackgroundFile = await LocalizeReferenceAsync(document.Metadata.BackgroundFile)
             .ConfigureAwait(false);
+        document.Metadata.VideoFile = await LocalizeReferenceAsync(document.Metadata.VideoFile)
+            .ConfigureAwait(false);
+        document.Metadata.StoryboardFile = await LocalizeReferenceAsync(document.Metadata.StoryboardFile)
+            .ConfigureAwait(false);
+        document.Metadata.StoryboardSkinFile = await LocalizeReferenceAsync(document.Metadata.StoryboardSkinFile)
+            .ConfigureAwait(false);
+        document.Metadata.PlaybackVideoFile = await LocalizeReferenceAsync(document.Metadata.PlaybackVideoFile)
+            .ConfigureAwait(false);
+        // info.json is not a ChartDocument field, so it was never localized
+        // before. Copy it alongside info.asm on every open/save round-trip.
+        _ = await LocalizeReferenceAsync("info.json").ConfigureAwait(false);
         foreach (var note in document.Notes.Where(note => !string.IsNullOrWhiteSpace(note.Sound)))
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -2527,7 +2565,8 @@ internal static class DesktopChartAssetLocalizer
     private static async Task CopyAtomicAsync(
         string source,
         string destination,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool overwrite = false)
     {
         var folder = Path.GetDirectoryName(destination)
                      ?? throw new InvalidOperationException("The localized asset has no destination directory.");
@@ -2556,7 +2595,7 @@ internal static class DesktopChartAssetLocalizer
             }
 
             cancellationToken.ThrowIfCancellationRequested();
-            File.Move(temporary, destination, overwrite: false);
+            File.Move(temporary, destination, overwrite);
         }
         finally
         {

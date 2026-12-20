@@ -68,6 +68,10 @@ public static class VsmCatalog
     {
         var name = modName ?? "";
         if (Descriptions.TryGetValue(name, out var entry)) return entry;
+        if (name.Equals("jump", StringComparison.OrdinalIgnoreCase))
+            return new VsmModDescription(name, "jump（4KSP 不支持）", "其他",
+                "jump 是 Malody .mc 的 Timing 效果（瞬时快进 n 毫秒），4KSP 的 .vsc/.vsm 不识别该 mod——MalodyV 与 Luma 试玩都忽略它，只有原文保留。模拟：短促高速 velocity 脉冲（如 16,0.1,linear,20,1,velocity,-1），或 yoffset 瞬时位移后在后面写回 0。",
+                "—", false);
         if (name.StartsWith("textalp", StringComparison.Ordinal))
             return new VsmModDescription(name, "剧情文本透明度", "剧情/故事板", "故事板文字段的透明度（0–1），配合 text 文件里的文本序列使用。", "0–1", true);
         if (name.StartsWith("textx", StringComparison.OrdinalIgnoreCase))
@@ -175,7 +179,7 @@ public static class VsmCatalog
         Add(m, "wave", "音符波浪", "音符控制", "给音符纵向运动叠加正弦波（值 ≥10 时更明显）。", "像素/幅度", true);
         Add(m, "driven", "判定线位置", "音符控制", "改变判定线的纵向位置（相对屏幕高度，>1.6 出屏）。", "0–1.6 屏幕高度比例", true);
         Add(m, "yoffset", "音符 Y 偏移", "音符控制", "所有音符的视觉 Y 偏移（像素），不影响判定位置。", "像素", true);
-        Add(m, "beat", "节拍抖动", "音符控制", "每个节拍让音符左右抖动，方向逐拍交替。", "像素（≥10 明显）", true);
+        Add(m, "beat", "节拍抖动", "音符控制", "每拍让音符左右抖动，符号逐拍交替；实际 X 位移 = sin((音符时间−视觉时间)/60+π/2) × 值 × 0.11 × 二次包络（每拍 +0.3 相位、0.3 处峰值、约 30% 时间不动），MalodyV 中 80 约 8.8px。", "数值（实际像素 ≈ 值 × 0.11）", true);
         Add(m, "notealp", "音符透明度", "音符控制", "全部音符的透明度。", "0–1", true);
         Add(m, "boost_distance", "加速距离", "音符控制", "vivid/stasis 的助推距离（具体语义未公开）。", "数值", false);
         Add(m, "boost_time", "加速时间", "音符控制", "vivid/stasis 的助推时间（具体语义未公开）。", "数值", false);

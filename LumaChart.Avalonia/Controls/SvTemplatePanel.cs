@@ -35,11 +35,11 @@ internal sealed class SvTemplatePanel : UserControl
     private readonly double fontScale;
     private readonly Action<SvTemplateApplyResult>? onApplied;
 
-    private readonly ComboBox templateCombo = new();
+    private readonly LumaComboBox templateCombo = new();
     private readonly TextBox beatBox = new();
     private readonly TextBox lengthBox = new();
     private readonly TextBox targetBox = new();
-    private readonly ComboBox stepCombo = new();
+    private readonly LumaComboBox stepCombo = new();
     private readonly CheckBox replaceBox = new();
     private readonly CheckBox useMarksBox = new();
     private readonly CheckBox advancedBox = new();
@@ -442,7 +442,7 @@ internal sealed class SvTemplatePanel : UserControl
 
         if (slot.Kind == SvSlotKind.Curve)
         {
-            var combo = new ComboBox
+            var combo = new LumaComboBox
             {
                 ItemsSource = SvCurveLibrary.All.Select(SvCurveLibrary.Label).ToArray(),
                 SelectedIndex = Math.Clamp(

@@ -12,8 +12,8 @@ namespace LumaChart.Core.Vivid;
 /// <summary>
 /// vivid/stasis 4KSP note picker state: kind (0 single, 1 bumper, 2 hold,
 /// 9 EX, 10 background decoration, 11 long bumper, 12 single-lane bumper,
-/// 13 flick), lane span 1..4, strict/mine, optional color, side-color and
-/// background opacity/sound options.
+/// 13 flick, 20 SDVX arc/laser, 21 SDVX big/FX note), lane span 1..4, strict/mine,
+/// optional color, side-color and background opacity/sound options.
 /// </summary>
 public readonly record struct VividNoteStyle(int Width, bool Strict, bool Mine, bool Hold)
 {
@@ -49,12 +49,41 @@ public readonly record struct VividNoteStyle(int Width, bool Strict, bool Mine, 
     public bool BgFreeBounds { get; init; }
     /// <summary>Background placement: arbitrary X instead of column/gap snapping.</summary>
     public bool BgFreePlacement { get; init; }
+    /// <summary>SDVX arc: arbitrary X placement instead of the 8 half-lane slots.</summary>
+    public bool SdvxFreePlacement { get; init; }
+    /// <summary>SDVX arc: allow placing outside the 4-lane track (clipped only when off).</summary>
+    public bool SdvxOutOfBounds { get; init; }
+    /// <summary>SDVX arc: connect seamlessly after the previous/selected arc's end point (Luma only).</summary>
+    public bool SdvxSeamless { get; init; }
+    /// <summary>SDVX special audio effect id (see SdvxEffectCatalog).</summary>
+    public int SdvxEffect { get; init; }
+    /// <summary>SDVX effect strength percent (50..200, default 100).</summary>
+    public int SdvxEffectStrength { get; init; } = 100;
+    /// <summary>Bitmask of combined SDVX/Arc audio effects (bit id = enabled).</summary>
+    public int SdvxEffectMask { get; init; }
+    /// <summary>Backwards-compatible single effect plus combined mask (bit id = effect id).</summary>
+    public int EffectiveSdvxEffectMask => (SdvxEffectMask != 0 ? SdvxEffectMask : (SdvxEffect > 0 ? 1 << SdvxEffect : 0)) & 0xFFFF;
+    /// <summary>SDVX arc width in lane units (0.25..4; default 0.5 lane = 8 adjacent arcs across 4 lanes).</summary>
+    public double SdvxWidthLanes { get; init; } = 0.5;
+    /// <summary>SDVX note opacity percent (default 50).</summary>
+    public int SdvxOpacity { get; init; } = 50;
+    /// <summary>Arcive arc curve type: B, S, SO, SI, SOSO, SISI, SISO, SOSI.</summary>
+    public string SdvxCurveType { get; init; } = "B";
+
+    public static readonly string[] ArcCurveTypes = ["B", "S", "SO", "SI", "SOSO", "SISI", "SISO", "SOSI"];
+    public static bool IsArcKind(int kind) => kind is 20 or 22;
+    public static bool IsSdvxFamily(int kind) => kind is 20 or 21 or 22 or 23;
+    public static string NormalizeArcCurveType(string? value)
+    {
+        var text = (value ?? "B").Trim().ToUpperInvariant();
+        return ArcCurveTypes.Contains(text) ? text : "B";
+    }
 
     public VividNoteStyle Normalized()
     {
         var kind = Kind;
         if (kind == 0 && Hold) kind = 2;
-        if (kind is not (0 or 1 or 2 or 9 or 10 or 11 or 12 or 13)) kind = 0;
+        if (kind is not (0 or 1 or 2 or 9 or 10 or 11 or 12 or 13 or 20 or 21 or 22 or 23 or 30 or 31 or 40)) kind = 0;
         var width = Math.Clamp(Width <= 0 ? 1 : Width, 1, 4);
         var strict = Strict;
         var mine = Mine;
@@ -63,8 +92,8 @@ public readonly record struct VividNoteStyle(int Width, bool Strict, bool Mine, 
         var dragHold = DragHold;
         var playSound = PlaySound;
         var opacity = Opacity;
-        var direction = Math.Clamp(Direction, 0, 3);
-        var angle = double.IsFinite(Angle) ? Math.Clamp(Angle, -180, 180) : 0;
+        var direction = Math.Clamp(Direction, 0, 4);
+        var angle = double.IsFinite(Angle) ? Math.Clamp(Angle, -360, 360) : 0;
         var curve = double.IsFinite(Curve) ? Math.Clamp(Curve, -100, 100) : 0;
         var flickGlobalColor = FlickGlobalColor;
         var showExLabel = ShowExLabel;
@@ -75,6 +104,16 @@ public readonly record struct VividNoteStyle(int Width, bool Strict, bool Mine, 
         var bgAfterCurve = Math.Clamp(BgAfterCurve, 0, 6);
         var bgFreeBounds = BgFreeBounds;
         var bgFreePlacement = BgFreePlacement;
+        var sdvxFreePlacement = SdvxFreePlacement;
+        var sdvxOutOfBounds = SdvxOutOfBounds;
+        var sdvxSeamless = SdvxSeamless;
+        var sdvxEffect = Math.Clamp(SdvxEffect, 0, SdvxEffectCatalog.All.Count - 1);
+        var sdvxEffectStrength = Math.Clamp(SdvxEffectStrength <= 0 ? 100 : SdvxEffectStrength, 50, 200);
+        var sdvxWidthLanes = double.IsFinite(SdvxWidthLanes) ? Math.Clamp(SdvxWidthLanes, 0.25, 4) : 0.5;
+        var sdvxOpacity = Math.Clamp(SdvxOpacity <= 0 ? 50 : SdvxOpacity, 5, 100);
+        var sdvxCurveType = NormalizeArcCurveType(SdvxCurveType);
+        var sdvxEffectMask = (SdvxEffectMask != 0 ? SdvxEffectMask : (sdvxEffect > 0 ? 1 << sdvxEffect : 0)) & 0xFFFF;
+        if (sdvxEffectMask != 0) sdvxEffect = System.Numerics.BitOperations.TrailingZeroCount(sdvxEffectMask);
         switch (kind)
         {
             case 1:
@@ -82,6 +121,14 @@ public readonly record struct VividNoteStyle(int Width, bool Strict, bool Mine, 
                 break;
             case 11:
                 width = Math.Clamp(width, 1, 4);
+                break;
+            case 30:
+            case 31:
+                width = 1;
+                strict = false;
+                mine = false;
+                sideColor = false;
+                dragHold = false;
                 break;
             case 12:
                 width = 1;
@@ -95,40 +142,98 @@ public readonly record struct VividNoteStyle(int Width, bool Strict, bool Mine, 
                 sideColor = false;
                 dragHold = false;
                 break;
+            case 40:
+                width = 1;
+                strict = false;
+                mine = false;
+                sideColor = false;
+                dragHold = false;
+                if (string.IsNullOrWhiteSpace(inputColor)) inputColor = "#4C8DFF";
+                opacity = Math.Clamp(opacity, 5, 100);
+                break;
             case 10:
                 strict = false;
                 mine = false;
                 sideColor = false;
                 if (string.IsNullOrWhiteSpace(inputColor)) inputColor = "#4C8DFF";
-                opacity = opacity switch
-                {
-                    <= 10 => 5,
-                    <= 20 => 15,
-                    <= 37 => 25,
-                    <= 62 => 50,
-                    <= 87 => 75,
-                    _ => 100
-                };
+                opacity = Math.Clamp(opacity, 5, 100);
                 break;
             case 13:
                 sideColor = false;
                 dragHold = false;
                 break;
+            case 20:
+                // SDVX arc (analog laser): Luma-only note type, B curve, free X/width.
+                width = 1;
+                strict = false;
+                mine = false;
+                sideColor = false;
+                dragHold = false;
+                sdvxWidthLanes = Math.Clamp(sdvxWidthLanes <= 0 ? 0.5 : sdvxWidthLanes, 0.25, 4);
+                // No automatic left/right colouring: the explicitly chosen colour wins.
+                if (string.IsNullOrWhiteSpace(inputColor)) inputColor = "#3EC7FF";
+                break;
+            case 22:
+                // Arcive arc: same placement/interaction as SDVX arc with B/S/SO/SI
+                // and two-half S-combination curves.
+                width = 1;
+                strict = false;
+                mine = false;
+                sideColor = false;
+                dragHold = false;
+                sdvxWidthLanes = Math.Clamp(sdvxWidthLanes <= 0 ? 0.5 : sdvxWidthLanes, 0.25, 4);
+                sdvxCurveType = NormalizeArcCurveType(sdvxCurveType);
+                if (string.IsNullOrWhiteSpace(inputColor)) inputColor = "#D58CFF";
+                break;
+            case 23:
+                // Sky note: free-X tap on any track position; only complete overlaps matter.
+                width = 1;
+                strict = false;
+                mine = false;
+                sideColor = false;
+                dragHold = false;
+                sdvxFreePlacement = true;
+                sdvxOutOfBounds = false;
+                sdvxSeamless = false;
+                sdvxWidthLanes = Math.Clamp(sdvxWidthLanes <= 0 ? 1 : sdvxWidthLanes, 0.25, 4);
+                sdvxEffect = 0;
+                sdvxEffectMask = 0;
+                if (string.IsNullOrWhiteSpace(inputColor)) inputColor = "#8FE7FF";
+                break;
+            case 21:
+                // SDVX big note (FX): spans two lanes (left pair or right pair), orange.
+                width = 2;
+                strict = false;
+                mine = false;
+                sideColor = false;
+                dragHold = false;
+                sdvxFreePlacement = false;
+                sdvxOutOfBounds = false;
+                sdvxSeamless = false;
+                sdvxWidthLanes = 2;
+                // SDVX big FX note is orange unless the user picked another colour.
+                if (string.IsNullOrWhiteSpace(inputColor)) inputColor = "#FF9A2E";
+                break;
         }
         if (strict && mine) mine = false;
         if (kind != 0) sideColor = false;
         if (kind is not (0 or 2 or 10 or 11 or 13)) dragHold = false;
-        if (kind != 10)
+        if (kind is not (10 or 31 or 40))
         {
-            playSound = true;
+            // SDVX notes and track decorations (mask/tint) keep their per-note
+            // Key-sound switch; the latter uses it to mute covered playable notes.
+            if (kind is not (20 or 21 or 22 or 23 or 30 or 31)) playSound = true;
             opacity = 50;
         }
-        if (kind != 13)
-        {
-            direction = 0;
-            flickGlobalColor = false;
-        }
-        if (kind != 10)
+        if (kind != 13) flickGlobalColor = false;
+        // 30/31 (track mask/tint) reuse Direction as the shape selector:
+        // 0 square, 1 top-left triangle, 2 bottom-left triangle,
+        // 3 top-right triangle, 4 bottom-right triangle. Values outside 0..4
+        // fall back to the square so old/retired shapes stay valid.
+        if (kind is not (13 or 30 or 31)) direction = 0;
+        else if (kind is 30 or 31 && Direction is < 0 or > 4) direction = 0;
+        else if (kind == 13) direction = Math.Min(direction, 3);
+        if (kind is not (10 or 40))
         {
             angle = 0;
             curve = 0;
@@ -142,11 +247,12 @@ public readonly record struct VividNoteStyle(int Width, bool Strict, bool Mine, 
         }
         else
         {
-            angle = 0;
+            // Rotation is valid for background/multimedia decorations.
             curve = 0;
             bgWidth = Math.Clamp(bgWidth, 0.02, 4);
         }
         if (kind != 9) showExLabel = true;
+        if (kind is 30 or 31) angle = double.IsFinite(Angle) ? Math.Clamp(Angle, -360, 360) : 0;
         var normalizedColor = NormalizeColor(inputColor);
         return new VividNoteStyle(width, strict, mine, kind == 2)
         {
@@ -167,7 +273,16 @@ public readonly record struct VividNoteStyle(int Width, bool Strict, bool Mine, 
             BgBeforeCurve = bgBeforeCurve,
             BgAfterCurve = bgAfterCurve,
             BgFreeBounds = bgFreeBounds,
-            BgFreePlacement = bgFreePlacement
+            BgFreePlacement = bgFreePlacement,
+            SdvxFreePlacement = sdvxFreePlacement,
+            SdvxOutOfBounds = sdvxOutOfBounds,
+            SdvxSeamless = sdvxSeamless,
+            SdvxEffect = sdvxEffect,
+            SdvxEffectStrength = sdvxEffectStrength,
+            SdvxWidthLanes = sdvxWidthLanes,
+            SdvxOpacity = sdvxOpacity,
+            SdvxCurveType = sdvxCurveType,
+            SdvxEffectMask = kind == 23 ? 0 : sdvxEffectMask
         };
     }
 
@@ -180,6 +295,8 @@ public readonly record struct VividNoteStyle(int Width, bool Strict, bool Mine, 
         {
             var style = Normalized();
             if (style.Kind == 2) return 2;
+            if (style.Kind == 21) return 1; // single 2-lane bumper (hold form handled in SerializeVsc)
+            if (style.Kind is 20 or 22 or 23) return 0; // Luma-only arc/sky types
             if (style.Kind is 9 or 11) return 8;
             if (style.Kind is 1 or 12) return style.Mine ? 7 : style.Strict ? 8 : 1;
             if (style.Kind == 0) return style.Mine ? 6 : 0;
@@ -202,13 +319,20 @@ public readonly record struct VividNoteStyle(int Width, bool Strict, bool Mine, 
             11 => 11,
             12 => 12,
             13 => 13,
+            20 => 20,
+            21 => 21,
+            22 => 22,
+            23 => 23,
+            30 => 30,
+            31 => 31,
+            40 => 40,
             _ => 0
         };
         var strict = note.VividStrict || rawType == 8;
         var mine = note.VividMine || rawType is 6 or 7;
         var width = note.VividWidth > 0
             ? note.VividWidth
-            : (rawType is 1 or 7 or 8 ? 2 : 1);
+            : (rawType is 1 or 7 or 8 or 21 ? 2 : 1);
         return new VividNoteStyle(width, strict, mine, kind == 2)
         {
             Kind = kind,
@@ -227,7 +351,16 @@ public readonly record struct VividNoteStyle(int Width, bool Strict, bool Mine, 
             BgBeforeCurve = note.BgCurveBefore,
             BgAfterCurve = note.BgCurveAfter,
             BgFreeBounds = note.BgFreeBounds,
-            BgFreePlacement = false
+            BgFreePlacement = false,
+            SdvxFreePlacement = note.SdvxFreePlacement,
+            SdvxOutOfBounds = note.SdvxOutOfBounds,
+            SdvxSeamless = note.SdvxSeamless,
+            SdvxEffect = note.SdvxEffect,
+            SdvxEffectStrength = note.SdvxEffectStrength > 0 ? note.SdvxEffectStrength : 100,
+            SdvxWidthLanes = note.SdvxWidthLanes > 0 ? note.SdvxWidthLanes : (rawType == 21 ? 2 : rawType == 23 ? 1 : 0.5),
+            SdvxOpacity = note.SdvxOpacity > 0 ? note.SdvxOpacity : 50,
+            SdvxCurveType = note.SdvxCurveType,
+            SdvxEffectMask = note.SdvxEffectMask
         }.Normalized();
     }
 
@@ -236,7 +369,29 @@ public readonly record struct VividNoteStyle(int Width, bool Strict, bool Mine, 
         get
         {
             var s = Normalized();
+            if (s.Kind == 23)
+                return "天键 自由X" + (s.Color != null ? " " + s.Color : "");
+            if (s.Kind == 22)
+                return $"Arc 音弧 {s.SdvxCurveType} {s.SdvxWidthLanes:0.##}轨{s.Color}";
+            if (s.Kind == 20)
+                return $"SDVX 音弧 {s.SdvxWidthLanes:0.##}轨{s.Color}" +
+                       (s.SdvxFreePlacement ? " 任意" : " 8槽") + (s.SdvxOutOfBounds ? " 超界" : "") +
+                       (s.SdvxSeamless ? " 无缝" : "") +
+                       (s.SdvxEffect > 0 ? $" · {SdvxEffectCatalog.Name(s.SdvxEffect)}" : "");
+            if (s.Kind == 21)
+                return "SDVX 大音符 FX 跨两轨" + (s.Color != null ? " " + s.Color : "") + (s.SdvxEffect > 0 ? $" · {SdvxEffectCatalog.Name(s.SdvxEffect)}" : "");
+            if (s.Kind is 30 or 31)
+            {
+                var shapeName = s.Direction switch
+                {
+                    1 => "左上三角", 2 => "左下三角", 3 => "右上三角", 4 => "右下三角", _ => "方形"
+                };
+                return s.Kind == 30
+                    ? "轨道遮蔽 " + shapeName
+                    : "轨道染色 " + shapeName + (s.Color != null ? " " + s.Color : "");
+            }
             if (s.Kind == 10) return $"背景 宽{s.Width}";
+            if (s.Kind == 40) return "多媒体装饰";
             if (s.Kind == 9) return $"EX 宽{s.Width}";
             if (s.Kind == 11) return $"长条bumper 宽{s.Width}";
             if (s.Kind == 12) return "单键bumper";
@@ -266,6 +421,102 @@ public readonly record struct VividNoteStyle(int Width, bool Strict, bool Mine, 
 /// (vivid/stasis .vsc + .vsm) package. The embedded data is persisted in the
 /// native Malody .mc working copy under the private "_luma_vivid" root field.
 /// </summary>
+/// <summary>One user-created virtual track block outside the regular track.</summary>
+public sealed class VividOobTrack
+{
+    /// <summary>-1 = left side, +1 = right side.</summary>
+    public int Side { get; set; } = -1;
+    /// <summary>
+    /// Virtual lane position on that side, 1..8. This is a POSITION, not a
+    /// count: position 1 is the lane nearest the regular track, position 8 is
+    /// the farthest. Left side position N maps to column -N; right side
+    /// position N maps to column KeyCount + N - 1.
+    /// </summary>
+    public int Position { get; set; } = 1;
+    /// <summary>Quarter offset inside the standard OOB track (0..3; one standard track = 4 quarters).</summary>
+    public int SubColumn { get; set; }
+    /// <summary>Width in quarter-track units (1..4; 1 = one quarter of a standard track, 4 = full track).</summary>
+    public int WidthQuarters { get; set; } = 4;
+    /// <summary>Stored 0-based chart beat; derived exactly from StartPoint.</summary>
+    public double StartBeat { get; set; }
+    /// <summary>Stored 0-based chart beat; derived exactly from EndPoint.</summary>
+    public double EndBeat { get; set; } = 16;
+    /// <summary>User-entered 1-based timeline line, e.g. "5" or "32,1/4"; persisted verbatim (canonicalized).</summary>
+    public string StartPoint { get; set; } = "0";
+    public string EndPoint { get; set; } = "16";
+    /// <summary>Optional overall tint (#RRGGBB) for this OOB track segment.</summary>
+    public string? TintColor { get; set; }
+
+    /// <summary>Virtual workspace column for this side + position (keyCount-aware).</summary>
+    public int ColumnFor(int keyCount)
+    {
+        keyCount = Math.Clamp(keyCount, 1, 20);
+        var position = Math.Clamp(Position, 1, VividChartData.MaxOverflowColumnsPerSide);
+        return Side < 0 ? -position : keyCount + position - 1;
+    }
+
+    public VividOobTrack Clone() => new()
+    {
+        Side = Side,
+        Position = Position,
+        SubColumn = SubColumn,
+        WidthQuarters = WidthQuarters,
+        StartBeat = StartBeat,
+        EndBeat = EndBeat,
+        StartPoint = StartPoint,
+        EndPoint = EndPoint,
+        TintColor = TintColor
+    };
+
+    public void SetStartBeat(double beat)
+    {
+        StartBeat = Math.Max(0, beat);
+        StartPoint = VividBeatPoint.Format(StartBeat);
+    }
+
+    public void SetEndBeat(double beat)
+    {
+        EndBeat = Math.Max(0, beat);
+        EndPoint = VividBeatPoint.Format(EndBeat);
+    }
+
+    /// <summary>Repairs the persisted beat-point text from stored beats when missing or stale.</summary>
+    public void EnsureMeasurePoints()
+    {
+        if (!VividBeatPoint.TryParse(StartPoint, out var start, out var canonicalStart) ||
+            Math.Abs(start - StartBeat) > 1e-6)
+        {
+            StartBeat = Math.Max(0, StartBeat);
+            StartPoint = VividBeatPoint.Format(StartBeat);
+        }
+        else
+        {
+            StartBeat = start;
+            StartPoint = canonicalStart;
+        }
+        if (!VividBeatPoint.TryParse(EndPoint, out var end, out var canonicalEnd) ||
+            Math.Abs(end - EndBeat) > 1e-6)
+        {
+            EndBeat = Math.Max(0, EndBeat);
+            EndPoint = VividBeatPoint.Format(EndBeat);
+        }
+        else
+        {
+            EndBeat = end;
+            EndPoint = canonicalEnd;
+        }
+    }
+}
+
+/// <summary>How ViewDistancePercent is applied in the 4KSP timeline.</summary>
+public enum VividViewDistanceMode
+{
+    /// <summary>Default: far/near perspective (vertical beat spacing + note height change; track width stays).</summary>
+    Perspective = 0,
+    /// <summary>Legacy optional mode: shrink/grow the whole track horizontally.</summary>
+    Scale = 1
+}
+
 public sealed class VividChartData
 {
     public string SourceArchivePath { get; set; } = "";
@@ -274,7 +525,7 @@ public sealed class VividChartData
     public string VsmEntry { get; set; } = "0/encore.vsm";
     public string AudioEntry { get; set; } = "0/music.audio.ogg";
     public string JacketEntry { get; set; } = "0/jacket.jpg";
-    public int SlotIndex { get; set; } = 4;
+    public int SlotIndex { get; set; } = 1;
     public JsonObject InfoJson { get; set; } = [];
     public string VsmRaw { get; set; } = "!obj:obj_base_gimmick\n!proxies: 0\n";
     public Dictionary<string, string> TextFiles { get; set; } = new(StringComparer.OrdinalIgnoreCase);
@@ -286,8 +537,128 @@ public sealed class VividChartData
     /// a derived copy kept for older readers. Stored in _luma_vivid.
     /// </summary>
     public bool SingleSideColor { get; set; }
+    /// <summary>4KSP experiment: show virtual tracks outside the regular track and place notes there.</summary>
+    public bool OutOfBoundsPlacementEnabled { get; set; }
+    /// <summary>Experimental Luma-only 4KSP 16-track (quarter-lane) placement; charts with it never export.</summary>
+    public bool SubColumnPlacementEnabled { get; set; }
+    /// <summary>Experimental 16-track mode: any note may stretch horizontally across arbitrary quarter-lane slots.</summary>
+    public bool SubColumnStretchEnabled { get; set; }
+    public int OutOfBoundsLeftColumns { get; set; } = 1;
+    public int OutOfBoundsRightColumns { get; set; } = 1;
+    public double OutOfBoundsStartBeat { get; set; }
+    public double OutOfBoundsEndBeat { get; set; } = 32;
+    /// <summary>4KSP experiment: allow live 1–20K key count switching.</summary>
+    public bool Experimental1To20K { get; set; }
+    /// <summary>
+    /// View distance percent (-200..200). In Perspective mode (default) positive
+    /// means farther (more beats visible, smaller note height, track width
+    /// unchanged) and negative means nearer. In Scale mode (legacy optional) it
+    /// shrinks/grows the track width horizontally.
+    /// </summary>
+    public int ViewDistancePercent { get; set; }
+    public VividViewDistanceMode ViewDistanceMode { get; set; } = VividViewDistanceMode.Perspective;
+    /// <summary>Multiple virtual OOB track segments (side/position/line range).</summary>
+    public List<VividOobTrack> OutOfBoundsTracks { get; set; } = [];
+
+    /// <summary>Schema marker: 3 = explicit 1-based timeline line points + single-lane position (not count).</summary>
+    public int OobTracksVersion { get; set; } = 5;
+
+    public const int OobTracksCurrentVersion = 5;
+    public const int MaxOverflowColumnsPerSide = 10;
+    public const int MaxOobQuarterTracksPerSide = 40;
+    public const int OobQuarterWidthsPerTrack = 4;
 
     public static bool IsWideType(int? type) => type is 1 or 6 or 7 or 8;
+
+    /// <summary>
+    /// Only explicitly added OOB segments are effective. The old global
+    /// left/right + beat range fields are kept solely for reading old files and
+    /// never synthesize a whole-track segment.
+    /// </summary>
+    public IReadOnlyList<VividOobTrack> EffectiveOobTracks()
+    {
+        if (!OutOfBoundsPlacementEnabled) return Array.Empty<VividOobTrack>();
+        return OutOfBoundsTracks
+            .Where(track => double.IsFinite(track.StartBeat) && double.IsFinite(track.EndBeat) &&
+                            track.StartBeat >= 0 && track.EndBeat > track.StartBeat + 1e-9)
+            .ToList();
+    }
+
+    /// <summary>
+    /// Perspective (far/near) vertical spacing multiplier. Positive distance
+    /// percent means farther: +100% halves beat spacing, +200% quarters it;
+    /// negative percent moves closer. Track horizontal width is unaffected.
+    /// </summary>
+    public static double ViewDistancePerspectiveScale(int percent) =>
+        Math.Pow(2.0, -Math.Clamp(percent, -200, 200) / 100.0);
+
+    /// <summary>Note-height multiplier for the far/near perspective (milder than beat spacing).</summary>
+    public static double ViewDistanceNoteHeightScale(int percent)
+    {
+        var scale = ViewDistancePerspectiveScale(percent);
+        return Math.Abs(scale - 1.0) < 1e-9 ? 1.0 : Math.Clamp(Math.Pow(scale, 0.45), 0.55, 1.45);
+    }
+
+    /// <summary>Legacy horizontal track-width multiplier used only in Scale mode.</summary>
+    public static double ViewDistanceLegacyTrackScale(int percent) =>
+        Math.Max(0.2, 1.0 + Math.Clamp(percent, -200, 200) / 100.0);
+
+    /// <summary>
+    /// Raised-camera vertical projection: maps a linear screen distance above
+    /// the judgement line through a perspective curve toward the horizon.
+    /// Positive percent = camera raised/pulled back (far beats compress, more
+    /// beats fit); negative = camera closer (distance expands).
+    /// </summary>
+    public static double ViewDistanceProjectVertical(double linearPx, double horizonSpan, int percent)
+    {
+        horizonSpan = Math.Max(80.0, horizonSpan);
+        percent = Math.Clamp(percent, -200, 200);
+        if (percent > 0)
+        {
+            var k = 0.65 * (percent / 100.0);
+            var q = Math.Clamp(linearPx / horizonSpan, -0.8, 40.0);
+            return horizonSpan * q / Math.Max(0.05, 1.0 + k * q);
+        }
+        if (percent < 0) return linearPx * Math.Pow(2.0, -percent / 100.0);
+        return linearPx;
+    }
+
+    /// <summary>Inverse of <see cref="ViewDistanceProjectVertical"/>.</summary>
+    public static double ViewDistanceUnprojectVertical(double mappedPx, double horizonSpan, int percent)
+    {
+        horizonSpan = Math.Max(80.0, horizonSpan);
+        percent = Math.Clamp(percent, -200, 200);
+        if (percent > 0)
+        {
+            var k = 0.65 * (percent / 100.0);
+            var denominator = horizonSpan - k * mappedPx;
+            if (denominator <= horizonSpan * 0.03) return 40.0 * horizonSpan;
+            return mappedPx * horizonSpan / denominator;
+        }
+        if (percent < 0) return mappedPx / Math.Pow(2.0, -percent / 100.0);
+        return mappedPx;
+    }
+
+    /// <summary>
+    /// Raised-camera horizontal/object scale at a normalized progress from the
+    /// judgement line toward the horizon (0 = judgement line, 1 = top band).
+    /// </summary>
+    public static double ViewDistancePerspectiveScale(int percent, double progress)
+    {
+        percent = Math.Clamp(percent, -200, 200);
+        if (percent <= 0) return 1.0;
+        var t = percent / 100.0;
+        var convergence = 0.55 * t / (1.0 + t);
+        return Math.Clamp(1.0 / (1.0 + convergence * Math.Clamp(progress, 0, 1.6) * 1.4), 0.42, 1.0);
+    }
+
+    /// <summary>Normalized background center bounds (official track width = 1.0).</summary>
+    public static (double Min, double Max) BackgroundCenterBounds(int keyCount)
+    {
+        keyCount = Math.Clamp(keyCount, 1, 20);
+        var margin = (MaxOverflowColumnsPerSide + 4.5) / keyCount;
+        return (-margin, 1.0 + margin);
+    }
 
     public VividChartData Clone() => new()
     {
@@ -303,13 +674,26 @@ public sealed class VividChartData
         TextFiles = new Dictionary<string, string>(TextFiles, StringComparer.OrdinalIgnoreCase),
         AudioSourcePath = AudioSourcePath,
         JacketSourcePath = JacketSourcePath,
-        SingleSideColor = SingleSideColor
+        SingleSideColor = SingleSideColor,
+        OutOfBoundsPlacementEnabled = OutOfBoundsPlacementEnabled,
+        SubColumnPlacementEnabled = SubColumnPlacementEnabled,
+        SubColumnStretchEnabled = SubColumnStretchEnabled,
+        OutOfBoundsLeftColumns = OutOfBoundsLeftColumns,
+        OutOfBoundsRightColumns = OutOfBoundsRightColumns,
+        OutOfBoundsStartBeat = OutOfBoundsStartBeat,
+        OutOfBoundsEndBeat = OutOfBoundsEndBeat,
+        Experimental1To20K = Experimental1To20K,
+        ViewDistancePercent = ViewDistancePercent,
+        ViewDistanceMode = ViewDistanceMode,
+        OobTracksVersion = OobTracksVersion,
+        OutOfBoundsTracks = OutOfBoundsTracks.Select(track => track.Clone()).ToList()
     };
 
     public JsonObject ToJson()
     {
         var texts = new JsonObject();
         foreach (var pair in TextFiles) texts[pair.Key] = pair.Value;
+        foreach (var track in OutOfBoundsTracks) track.EnsureMeasurePoints();
         return new JsonObject
         {
             ["source"] = SourceArchivePath,
@@ -324,7 +708,33 @@ public sealed class VividChartData
             ["texts"] = texts,
             ["audioSource"] = AudioSourcePath,
             ["jacketSource"] = JacketSourcePath,
-            ["singleSideColor"] = SingleSideColor
+            ["singleSideColor"] = SingleSideColor,
+            ["oobPlacement"] = OutOfBoundsPlacementEnabled,
+            ["subColumnPlacement"] = SubColumnPlacementEnabled,
+            ["subColumnStretch"] = SubColumnStretchEnabled,
+            ["oobLeft"] = OutOfBoundsLeftColumns,
+            ["oobRight"] = OutOfBoundsRightColumns,
+            ["oobStart"] = OutOfBoundsStartBeat,
+            ["oobEnd"] = OutOfBoundsEndBeat,
+            ["experimental1to20k"] = Experimental1To20K,
+            ["viewDistancePercent"] = ViewDistancePercent,
+            ["viewDistanceMode"] = ViewDistanceMode == VividViewDistanceMode.Scale ? "scale" : "perspective",
+            ["oobTracksVersion"] = OobTracksCurrentVersion,
+            ["oobTracks"] = new JsonArray(OutOfBoundsTracks.Select(track => (JsonNode)new JsonObject
+            {
+                ["side"] = track.Side,
+                ["position"] = track.Position,
+                ["subColumn"] = track.SubColumn,
+                ["widthQuarters"] = track.WidthQuarters,
+                // Legacy key kept mirrored for older readers; this is a lane
+                // position (1..10), not a column count.
+                ["columns"] = track.Position,
+                ["start"] = track.StartBeat,
+                ["end"] = track.EndBeat,
+                ["startPoint"] = track.StartPoint,
+                ["tintColor"] = track.TintColor,
+                ["endPoint"] = track.EndPoint
+            }).ToArray())
         };
     }
 
@@ -343,8 +753,84 @@ public sealed class VividChartData
             VsmRaw = ReadString(json, "vsmRaw", "!obj:obj_base_gimmick\n!proxies: 0\n"),
             AudioSourcePath = ReadString(json, "audioSource", ""),
             JacketSourcePath = ReadString(json, "jacketSource", ""),
-            SingleSideColor = json["singleSideColor"] is JsonValue sideValue && sideValue.TryGetValue<bool>(out var sideColor) && sideColor
+            SingleSideColor = json["singleSideColor"] is JsonValue sideValue && sideValue.TryGetValue<bool>(out var sideColor) && sideColor,
+            OutOfBoundsPlacementEnabled = json["oobPlacement"] is JsonValue oobValue && oobValue.TryGetValue<bool>(out var oobOn) && oobOn,
+            SubColumnPlacementEnabled = json["subColumnPlacement"] is JsonValue subValue && subValue.TryGetValue<bool>(out var subOn) && subOn,
+            SubColumnStretchEnabled = json["subColumnStretch"] is JsonValue subStretchValue && subStretchValue.TryGetValue<bool>(out var subStretchOn) && subStretchOn,
+            OutOfBoundsLeftColumns = Math.Clamp(ReadInt(json, "oobLeft", 1), 0, MaxOverflowColumnsPerSide),
+            OutOfBoundsRightColumns = Math.Clamp(ReadInt(json, "oobRight", 1), 0, MaxOverflowColumnsPerSide),
+            OutOfBoundsStartBeat = json["oobStart"] is JsonValue oobStart && oobStart.TryGetValue<double>(out var oobStartValue) && double.IsFinite(oobStartValue) ? Math.Max(0, oobStartValue) : 0,
+            OutOfBoundsEndBeat = json["oobEnd"] is JsonValue oobEnd && oobEnd.TryGetValue<double>(out var oobEndValue) && double.IsFinite(oobEndValue) ? Math.Max(0, oobEndValue) : 32,
+            Experimental1To20K = json["experimental1to20k"] is JsonValue wideValue && wideValue.TryGetValue<bool>(out var wideOn) && wideOn,
+            ViewDistancePercent = Math.Clamp(ReadInt(json, "viewDistancePercent", 0), -200, 200),
+            ViewDistanceMode = string.Equals(ReadString(json, "viewDistanceMode", "perspective"), "scale", StringComparison.OrdinalIgnoreCase)
+                ? VividViewDistanceMode.Scale
+                : VividViewDistanceMode.Perspective,
+            OobTracksVersion = ReadInt(json, "oobTracksVersion", 0)
         };
+        var sourceTracksVersion = data.OobTracksVersion;
+        if (json["oobTracks"] is JsonArray tracksArray)
+        {
+            foreach (var item in tracksArray.OfType<JsonObject>())
+            {
+                var startBeat = Math.Max(0, ReadDouble(item, "start", 0));
+                var endBeat = Math.Max(0, ReadDouble(item, "end", 16));
+                var startPoint = ReadString(item, "startPoint", "");
+                var endPoint = ReadString(item, "endPoint", "");
+                if (sourceTracksVersion >= 5)
+                {
+                    if (VividBeatPoint.TryParse(startPoint, out var parsedStart, out var canonicalStart))
+                    {
+                        startBeat = parsedStart;
+                        startPoint = canonicalStart;
+                    }
+                    else startPoint = VividBeatPoint.Format(startBeat);
+                    if (VividBeatPoint.TryParse(endPoint, out var parsedEnd, out var canonicalEnd))
+                    {
+                        endBeat = parsedEnd;
+                        endPoint = canonicalEnd;
+                    }
+                    else endPoint = VividBeatPoint.Format(endBeat);
+                }
+                else
+                {
+                    // Versions <5 stored 1-based rail-line points ("5" = beat 4).
+                    // Convert them to direct beat points once and re-save as v5.
+                    if (VividMeasureLine.TryParse(startPoint, out var parsedStart, out _))
+                        startBeat = parsedStart;
+                    if (VividMeasureLine.TryParse(endPoint, out var parsedEnd, out _))
+                        endBeat = parsedEnd;
+                    startPoint = VividBeatPoint.Format(startBeat);
+                    endPoint = VividBeatPoint.Format(endBeat);
+                }
+                if (!double.IsFinite(startBeat) || !double.IsFinite(endBeat) || endBeat <= startBeat + 1e-9) continue;
+                // Files written before the explicit-segment schema (version < 2)
+                // auto-generated whole-track 0..32-beat segments. Drop those
+                // defaults so they do not produce unconfigured OOB frames.
+                // Explicit version 2/3 segments are loaded verbatim (including an
+                // intentional 0..32 range); version 2 point text is re-parsed with
+                // the corrected 1:1 timeline-line semantics (5 -> beat 4, not 16).
+                var looksLikeLegacyWholeTrackDefault = sourceTracksVersion < 2 &&
+                    startBeat <= 1e-9 && Math.Abs(endBeat - 32) <= 1e-6;
+                if (looksLikeLegacyWholeTrackDefault) continue;
+                var legacyColumns = ReadInt(item, "columns", 1);
+                data.OutOfBoundsTracks.Add(new VividOobTrack
+                {
+                    Side = ReadInt(item, "side", -1) >= 0 ? 1 : -1,
+                    Position = Math.Clamp(ReadInt(item, "position", legacyColumns), 1, MaxOverflowColumnsPerSide),
+                    SubColumn = Math.Clamp(ReadInt(item, "subColumn", 0), 0, 3),
+                    WidthQuarters = Math.Clamp(ReadInt(item, "widthQuarters", 4), 1, 4),
+                    StartBeat = startBeat,
+                    EndBeat = endBeat,
+                    StartPoint = startPoint,
+                    TintColor = ReadString(item, "tintColor", ""),
+                    EndPoint = endPoint
+                });
+            }
+        }
+        // Never synthesize segments from the legacy global oobLeft/oobRight/
+        // oobStart/oobEnd fields: OOB tracks exist only when the user adds them.
+        data.OobTracksVersion = OobTracksCurrentVersion;
         if (json["texts"] is JsonObject texts)
         {
             foreach (var pair in texts)
@@ -371,10 +857,13 @@ public sealed class VividChartData
             ["is_original"] = false,
             ["is_published"] = true,
             ["jacket_artist"] = "N/A",
-            ["has_encore"] = true,
+            ["has_encore"] = false,
+            // Default slot is 1 (opening) and carries the chart version as its
+            // display name; the old default filled slot 4 only, which MalodyV
+            // displayed as "encore 0".
             ["difficulty_constant_1"] = 0,
-            ["difficulty_display_1"] = "0",
-            ["note_designer_1"] = "N/A",
+            ["difficulty_display_1"] = string.IsNullOrWhiteSpace(document.Metadata.Version) ? "1" : document.Metadata.Version.Trim(),
+            ["note_designer_1"] = creator,
             ["difficulty_constant_2"] = 0,
             ["difficulty_display_2"] = "0",
             ["note_designer_2"] = "N/A",
@@ -383,7 +872,7 @@ public sealed class VividChartData
             ["note_designer_3"] = "N/A",
             ["difficulty_constant_4"] = 0,
             ["difficulty_display_4"] = "0",
-            ["note_designer_4"] = creator,
+            ["note_designer_4"] = "N/A",
             ["unlock"] = new JsonObject
             {
                 ["type"] = 0, ["enc_type"] = 0, ["per_difficulty"] = false,
@@ -417,6 +906,15 @@ public sealed class VividChartData
         if (obj[key] is not JsonValue value) return fallback;
         if (value.TryGetValue<int>(out var integer)) return integer;
         if (value.TryGetValue<double>(out var number) && double.IsFinite(number)) return (int)Math.Round(number);
+        return fallback;
+    }
+
+    private static double ReadDouble(JsonObject obj, string key, double fallback)
+    {
+        if (obj[key] is not JsonValue value) return fallback;
+        if (value.TryGetValue<double>(out var number) && double.IsFinite(number)) return number;
+        if (value.TryGetValue<int>(out var integer)) return integer;
+        if (value.TryGetValue<long>(out var longInteger)) return longInteger;
         return fallback;
     }
 }
@@ -455,12 +953,14 @@ public static class VividChartSerializer
         if (vscEntries.Count == 0)
             throw new NotSupportedException("该 MCZ 中没有 vivid/stasis 的 .vsc 谱面文件。");
 
-        var preferredName = SlotNames[Math.Clamp(ReadInt(info, "slot", 4), 1, 4) - 1];
+        var explicitSlot = ReadInt(info, "slot", 0);
+        var hasExplicitSlot = explicitSlot is >= 1 and <= 4;
+        var preferredName = SlotNames[Math.Clamp(hasExplicitSlot ? explicitSlot : ReadInt(info, "slot", 4), 1, 4) - 1];
         var hasEncore = ReadBool(info, "has_encore", false);
-        if (hasEncore) preferredName = "encore";
+        if (hasEncore && !hasExplicitSlot) preferredName = "encore";
         var slotIndex = Array.FindIndex(SlotNames, n => n.Equals(preferredName, StringComparison.OrdinalIgnoreCase)) + 1;
         if (slotIndex <= 0) slotIndex = 4;
-        if (!hasEncore)
+        if (!hasEncore && !hasExplicitSlot)
         {
             var best = 0;
             for (var i = 1; i <= 4; i++)
@@ -481,7 +981,7 @@ public static class VividChartSerializer
             ?? vscEntries.OrderBy(e => e.FullName, StringComparer.OrdinalIgnoreCase).First();
         var chosenStem = Path.GetFileNameWithoutExtension(chosenVsc.FullName).ToLowerInvariant();
         var matchedSlot = Array.IndexOf(SlotNames, chosenStem) + 1;
-        if (matchedSlot > 0) slotIndex = matchedSlot;
+        if (matchedSlot > 0 && !hasExplicitSlot) slotIndex = matchedSlot;
         slotIndex = Math.Clamp(slotIndex, 1, 4);
 
         var prefix = EntryDirectory(chosenVsc.FullName);
@@ -604,7 +1104,8 @@ public static class VividChartSerializer
         {
             var style = VividNoteStyle.FromNote(note);
             var kind = style.Kind;
-            if (kind == 10) continue; // decorative background notes never export
+            if (kind is 10 or 40) continue; // decorative background/multimedia notes never export
+            if (kind == 20) continue; // SDVX arcs are Luma-only (seamless/curve not exportable)
             var width = Math.Clamp(style.Width, 1, 4);
             var ms = Math.Max(0, map.BeatToMilliseconds(note.Beat));
             var baseLane = Math.Clamp(note.Lane, 0, 4 - width);
@@ -614,18 +1115,24 @@ public static class VividChartSerializer
                 rows.Add((ms, order++, $"{F2(ms)},8,{Math.Clamp(note.Lane, 0, 2)},"));
                 continue;
             }
-            if (kind is 2 or 11)
+            if (kind is 2 or 11 or 21)
             {
-                // Holds and long bumpers (any span/color/strict/mine style)
-                // → N ordinary holds.
+                // Holds, long bumpers and SDVX big holds (any span/color/strict/
+                // mine style) → N ordinary holds. A single SDVX big note (no
+                // EndBeat) falls through to the 2-lane bumper branch below.
                 if (!note.EndBeat.HasValue || note.EndBeat.Value.CompareTo(note.Beat) <= 0)
+                {
+                    if (kind != 21) continue;
+                }
+                else
+                {
+                    var tail = Math.Max(ms, map.BeatToMilliseconds(note.EndBeat.Value));
+                    for (var i = 0; i < width; i++)
+                        rows.Add((ms, order++, $"{F2(ms)},2,{Math.Clamp(baseLane + i, 0, 3)},{F2(tail)}"));
                     continue;
-                var tail = Math.Max(ms, map.BeatToMilliseconds(note.EndBeat.Value));
-                for (var i = 0; i < width; i++)
-                    rows.Add((ms, order++, $"{F2(ms)},2,{Math.Clamp(baseLane + i, 0, 3)},{F2(tail)}"));
-                continue;
+                }
             }
-            if (kind == 1)
+            if (kind is 1 or 21)
             {
                 if (width == 2)
                 {
@@ -658,7 +1165,31 @@ public static class VividChartSerializer
                     rows.Add((ms, order++, $"{F2(ms)},0,{Math.Clamp(baseLane + i, 0, 3)},"));
             }
         }
-        return string.Join("\n", rows.OrderBy(r => r.Time).ThenBy(r => r.Order).Select(r => r.Line));
+        // MalodyV 4KSP paints earlier rows above later rows at the same
+        // timestamp (measured against the exported Niflheimr project: putting
+        // hold rows first made the hold head cover the bumper). Keep BPM rows
+        // first, then bumpers (type 1/7/8) on top, ordinary singles, and holds
+        // last so a bumper is always painted above a long note in MalodyV.
+        static int RowPriority(string line)
+        {
+            var firstComma = line.IndexOf(',');
+            if (firstComma < 0) return 2;
+            var typeStart = firstComma + 1;
+            var typeEnd = line.IndexOf(',', typeStart);
+            var typeText = typeEnd < 0 ? line[typeStart..] : line[typeStart..typeEnd];
+            return typeText switch
+            {
+                "3" => 0,
+                "1" or "7" or "8" => 1,
+                "2" => 3,
+                _ => 2
+            };
+        }
+        return string.Join("\n", rows
+            .OrderBy(r => r.Time)
+            .ThenBy(r => RowPriority(r.Line))
+            .ThenBy(r => r.Order)
+            .Select(r => r.Line));
     }
 
     public static void ExportMcz(ChartDocument document, string destinationPath)
@@ -669,8 +1200,24 @@ public static class VividChartSerializer
         var prefix = string.IsNullOrWhiteSpace(v.Prefix) ? "0/" : v.Prefix.Replace('\\', '/');
         if (!prefix.EndsWith('/')) prefix += "/";
         v.Prefix = prefix;
-        v.VscEntry = string.IsNullOrWhiteSpace(v.VscEntry) ? prefix + "encore.vsc" : v.VscEntry.Replace('\\', '/');
-        v.VsmEntry = string.IsNullOrWhiteSpace(v.VsmEntry) ? prefix + "encore.vsm" : v.VsmEntry.Replace('\\', '/');
+        var exportSlot = Math.Clamp(v.SlotIndex, 1, SlotNames.Length);
+        var exportSlotStem = SlotNames[exportSlot - 1];
+        static bool IsSlotStemEntry(string entry, string extension) =>
+            SlotNames.Contains(Path.GetFileNameWithoutExtension(entry), StringComparer.OrdinalIgnoreCase) &&
+            Path.GetExtension(entry).Equals(extension, StringComparison.OrdinalIgnoreCase);
+        string SlotEntry(string entry, string extension)
+        {
+            var normalized = (entry ?? string.Empty).Replace('\\', '/');
+            if (normalized.Length == 0 || IsSlotStemEntry(normalized, extension))
+            {
+                var slash = normalized.LastIndexOf('/');
+                var dir = slash >= 0 ? normalized[..(slash + 1)] : prefix;
+                return dir + exportSlotStem + extension;
+            }
+            return normalized;
+        }
+        v.VscEntry = SlotEntry(v.VscEntry, ".vsc");
+        v.VsmEntry = SlotEntry(v.VsmEntry, ".vsm");
         var info = v.InfoJson.DeepClone().AsObject();
         SyncInfo(info, document, v.SlotIndex);
         var infoEntry = prefix + "info.json";
@@ -703,6 +1250,14 @@ public static class VividChartSerializer
                         {
                             v.VscEntry, v.VsmEntry, infoEntry
                         };
+                        // Only one difficulty slot is exported: drop sibling
+                        // slot-named .vsc/.vsm entries so MalodyV/Luma do not
+                        // pick the old slot's chart file.
+                        foreach (var slotName in SlotNames)
+                        {
+                            skip.Add(prefix + slotName + ".vsc");
+                            skip.Add(prefix + slotName + ".vsm");
+                        }
                         foreach (var textKey in v.TextFiles.Keys) skip.Add(textKey.Replace('\\', '/'));
                         foreach (var entry in source.Entries)
                         {
@@ -771,9 +1326,16 @@ public static class VividChartSerializer
         var bpm = document.Metadata.Bpm > 0 && double.IsFinite(document.Metadata.Bpm) ? document.Metadata.Bpm : 120;
         info["bpm_display"] = VividChartData.FormatNumber(bpm);
         var slot = Math.Clamp(slotIndex, 1, 4);
+        info["slot"] = slot;
         if (!info.ContainsKey($"difficulty_constant_{slot}")) info[$"difficulty_constant_{slot}"] = 0;
-        if (!info.ContainsKey($"difficulty_display_{slot}")) info[$"difficulty_display_{slot}"] = "0";
-        info[$"note_designer_{slot}"] = document.Metadata.Creator ?? "guest";
+        if (!info.ContainsKey($"difficulty_display_{slot}") ||
+            string.IsNullOrWhiteSpace(VividDifficulty.ReadString(info, $"difficulty_display_{slot}")))
+            info[$"difficulty_display_{slot}"] =
+                string.IsNullOrWhiteSpace(document.Metadata.Version) ? "1" : document.Metadata.Version.Trim();
+        if (!info.ContainsKey($"note_designer_{slot}") ||
+            string.IsNullOrWhiteSpace(VividDifficulty.ReadString(info, $"note_designer_{slot}")))
+            info[$"note_designer_{slot}"] =
+                string.IsNullOrWhiteSpace(document.Metadata.Creator) ? "guest" : document.Metadata.Creator.Trim();
         if (!info.ContainsKey("has_encore")) info["has_encore"] = slot == 4;
         if (!info.ContainsKey("is_original")) info["is_original"] = false;
         if (!info.ContainsKey("is_published")) info["is_published"] = true;

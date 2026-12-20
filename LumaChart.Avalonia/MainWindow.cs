@@ -19,6 +19,8 @@ using Avalonia.Styling;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using System.Text.Json;
+using System.Text.Json.Nodes;
+using LumaChart.Application.Archives;
 using LumaChart.Application.Audio;
 using LumaChart.Application.Exporting;
 using LumaChart.Application.Libraries;
@@ -216,9 +218,12 @@ public sealed class MainWindow : PlatformWindow
     private Button? rmExportButton;
     private Button? vividConvertButton;
     private Button? vividExportButton;
+    private Button? metadataRmConvertButton;
+    private Button? metadataVividConvertButton;
+    private TextBlock? metadataModeConversionStatusText;
     private Button? vividNotePickerButton;
     private readonly Border vividPalette = new();
-    private readonly Viewbox vividPaletteScaleHost = new();
+    private readonly Border vividPaletteScaleHost = new() { ClipToBounds = true };
     private readonly StackPanel vividPaletteContent = new();
     private VividNotePalette? vividPaletteBodyControl;
     private readonly Button vividPaletteCollapseButton = new();
@@ -235,8 +240,8 @@ public sealed class MainWindow : PlatformWindow
     private double vividPaletteResizeStartWidth;
     private double vividPaletteResizeStartHeight;
     private double vividPaletteResizeStartTransformX;
-    private double vividPaletteWidth = 370;
-    private double vividPaletteHeight = 560;
+    private double vividPaletteWidth = 372;
+    private double vividPaletteHeight = 640;
     private bool vividPaletteCollapsed;
     private WrapPanel? vividInspectorPanel;
     private readonly Button quickValuesPaletteCollapseButton = new();
@@ -502,7 +507,7 @@ public sealed class MainWindow : PlatformWindow
     private readonly TextBox metadataVersionBox = new();
     private readonly TextBox metadataBpmBox = new();
     private readonly TextBox metadataOffsetBox = new();
-    private readonly ComboBox metadataKeyCountBox = new();
+    private readonly LumaComboBox metadataKeyCountBox = new();
     private readonly TextBox metadataPreviewTimeBox = new();
     private readonly TextBox metadataOverallDifficultyBox = new();
     private readonly TextBox metadataHpDrainRateBox = new();
@@ -512,6 +517,26 @@ public sealed class MainWindow : PlatformWindow
     private readonly Button metadataCoverSelectButton = new();
     private readonly TextBox metadataBackgroundFileBox = new() { IsReadOnly = true };
     private readonly Button metadataBackgroundSelectButton = new();
+    private readonly TextBox metadataVideoFileBox = new() { IsReadOnly = true };
+    private readonly Button metadataVideoSelectButton = new();
+    private readonly Button metadataVideoSyncButton = new();
+    private readonly Button metadataVideoPluginHelpButton = new();
+    private readonly Button metadataVideoClearButton = new();
+    private readonly TextBlock metadataVideoPluginHintText = new();
+    private readonly LumaComboBox vividSlotBox = new();
+    private readonly TextBlock vividSlotDisplay = new();
+    private readonly TextBox vividDifficultyDisplayBox = new();
+    private readonly TextBox vividDifficultyConstantBox = new();
+    private readonly TextBox vividDifficultyDesignerBox = new();
+    private readonly Button vividDifficultyApplyButton = new();
+    private readonly TextBlock vividDifficultyStatusText = new();
+    private readonly StackPanel vividDifficultyPanel = new() { Spacing = 6 };
+    private bool vividDifficultyLoading;
+    private long vividDifficultyLoadedSerial = -1;
+    private readonly TextBox metadataStoryboardFileBox = new() { IsReadOnly = true };
+    private readonly Button metadataStoryboardEditButton = new();
+    private readonly Button metadataStoryboardClearButton = new();
+    private bool backgroundAssetImportInProgress;
     private readonly Button metadataAnalyzeSingleTempoButton = new();
     private readonly Button metadataAnalyzeVariableTempoButton = new();
     private readonly Button metadataAnalyzeManualTempoButton = new();
@@ -524,7 +549,7 @@ public sealed class MainWindow : PlatformWindow
     private readonly TextBlock metadataStatsTimingText = new() { Text = "0" };
     private readonly Slider uiScaleSlider = new();
     private readonly Slider fontScaleSlider = new();
-    private readonly ComboBox languagePreferenceBox = new();
+    private readonly LumaComboBox languagePreferenceBox = new();
     private readonly Button uiScaleDecreaseButton = new();
     private readonly Button uiScaleIncreaseButton = new();
     private readonly Button fontScaleDecreaseButton = new();
@@ -533,13 +558,20 @@ public sealed class MainWindow : PlatformWindow
     private readonly TextBlock fontScaleValueText = new();
     private readonly TextBlock displayScaleStatusText = new();
     private readonly TextBlock languageStatusText = new();
-    private readonly ComboBox settingsSnapBox = new();
-    private readonly ComboBox settingsFixedSnapBox = new();
-    private readonly ComboBox settingsUnsnapScrollBox = new();
-    private readonly ComboBox toolboxCurveDenseBox = new();
-    private readonly ComboBox toolboxCurveSparseBox = new();
-    private readonly ComboBox toolboxCurveLaneBox = new();
+    private readonly LumaComboBox settingsSnapBox = new();
+    private readonly LumaComboBox settingsFixedSnapBox = new();
+    private readonly LumaComboBox settingsUnsnapScrollBox = new();
+    private readonly LumaComboBox toolboxCurveDenseBox = new();
+    private readonly LumaComboBox toolboxCurveSparseBox = new();
+    private readonly LumaComboBox toolboxCurveLaneBox = new();
     private readonly CheckBox settingsQuickRangeCopyBox = new();
+    private readonly CheckBox hideMeasureNumberRailBox = new();
+    private readonly CheckBox editorScrollEffectsBox = new();
+    private bool editorScrollEffectsEnabled = EditorScrollEffectSettings.Load();
+    private int subColumnPlacementWidth = 4;
+    private int trackDecalPlacementWidth = 4;
+    private VividOobTrack? copiedOobTrackForPaste;
+    private readonly List<ChartNote> copiedOobTrackNotesForPaste = [];
     private readonly Button anchorLineButton = new();
     private readonly Button anchorLineAboveButton = new();
     private readonly Button anchorCellButton = new();
@@ -593,7 +625,7 @@ public sealed class MainWindow : PlatformWindow
     private readonly TextBlock judgementLinePositionValueText = new();
     private readonly TextBlock judgementLineThicknessValueText = new();
     private readonly TextBlock judgementLineOpacityValueText = new();
-    private readonly ComboBox frameRateLimitBox = new();
+    private readonly LumaComboBox frameRateLimitBox = new();
     private readonly Button resetEditorViewButton = new();
     private readonly CheckBox autoBackupEnabledBox = new();
     private readonly Slider autoBackupIntervalSlider = new();
@@ -626,7 +658,7 @@ public sealed class MainWindow : PlatformWindow
     // Group presentation + editor metadata. The display toggles are local
     // preferences; the catalog (names, colours, nesting, presets) belongs to the
     // chart and is hydrated per tab and flushed on a debounce.
-    private readonly ComboBox groupColorModeBox = new();
+    private readonly LumaComboBox groupColorModeBox = new();
     private readonly CheckBox groupShowNumbersCheck = new();
     private readonly CheckBox groupShowAnnotationsCheck = new();
     private readonly CheckBox groupAnnotationDockRightCheck = new();
@@ -749,7 +781,7 @@ public sealed class MainWindow : PlatformWindow
     private readonly TextBox timingBeatBox = new();
     private readonly TextBox timingBpmBox = new();
     private readonly TextBox timingDelayBox = new();
-    private readonly ComboBox timingEffectBox = new();
+    private readonly LumaComboBox timingEffectBox = new();
     private readonly TextBox timingValueBox = new();
     private readonly TextBox timingCustomFieldBox = new();
     private readonly Border emptyLibraryPanel = new();
@@ -757,7 +789,7 @@ public sealed class MainWindow : PlatformWindow
     private readonly TextBlock emptyLibrarySubtitleText = new();
     private readonly StackPanel emptyLibraryActions = new();
     private readonly TextBox librarySearchBox = new();
-    private readonly ComboBox librarySortBox = new();
+    private readonly LumaComboBox librarySortBox = new();
     private readonly Button libraryDeleteSelectedButton = new();
     private ListBoxItem? pendingLibraryContextMenuItem;
     private DesktopLibraryFolderView? libraryLongPressFolder;
@@ -782,7 +814,10 @@ public sealed class MainWindow : PlatformWindow
         new(AudioVisualizationSideKind.Spectrogram);
     private readonly TranslateTransform waveformPanelTransform = new();
     private readonly TranslateTransform spectrogramPanelTransform = new();
-    private readonly ComboBox divisionPicker = new();
+    private readonly LumaComboBox divisionPicker = new();
+    private readonly List<int> divisionPickValues = TimelineSubdivisionCheckPalette.EditorDivisions.ToList();
+    private readonly List<string> divisionPickLabels =
+        TimelineSubdivisionCheckPalette.EditorDivisions.Select(TimelineSubdivisionCheckPalette.FormatDivisionLabel).ToList();
     private readonly ToggleButton subdivisionCheckButton = new();
     private readonly Button proEditorButton = new();
     private readonly Slider proGridColumnSlider = new();
@@ -805,7 +840,7 @@ public sealed class MainWindow : PlatformWindow
     private readonly CheckBox spectrogramBackgroundBox = new();
     private readonly Border keySoundPanel = new();
     private readonly CheckBox keySoundEnabledBox = new();
-    private readonly ComboBox keySoundPresetBox = new();
+    private readonly LumaComboBox keySoundPresetBox = new();
     private readonly Button keySoundCustomFileButton = new();
     private readonly TextBlock keySoundCustomFileText = new();
     private readonly Slider keySoundVolumeSlider = new();
@@ -827,6 +862,8 @@ public sealed class MainWindow : PlatformWindow
     private Button? quickOwnerLockButton;
     private Button? quickMirrorButton;
     private Button? quickEffectButton;
+    private Button? quickVsmMarkersButton;
+    private TextBlock? quickVsmMarkersLabel;
     private Button? extensionMenuButton;
     // Credits for this fork. Kept in one place so the repository can move
     // without hunting through the About layer.
@@ -1547,6 +1584,7 @@ public sealed class MainWindow : PlatformWindow
         timeline.TimingDeleteRequested += Timeline_TimingDeleteRequested;
         timeline.AnnotationEditRequested += (_, eventArgs) =>
             OpenAnnotationEditor(eventArgs.Annotation, eventArgs.CardBounds);
+        timeline.VsmEffectMarkerClicked += (_, beat) => RevealVsmEditor(beat);
         timeline.StatusChanged += (_, status) => viewModel.SetStatus(status);
         // Hover text is transient presentation only. Routing it through the
         // view-model used to run the full UpdateUi path on every mouse move,
@@ -4001,10 +4039,7 @@ public sealed class MainWindow : PlatformWindow
                 titleSaveStateText,
                 friendsButton,
                 onlineButton,
-                rmConvertButton,
                 rmExportButton,
-                vividConvertButton,
-                vividExportButton,
                 vividNotePickerButton,
                 libraryButton
             }
@@ -4494,6 +4529,42 @@ public sealed class MainWindow : PlatformWindow
         AutomationProperties.SetAutomationId(workspace, "Library.ChooseWorkspace");
         if (PlatformFileImportServices.Current?.SupportsWorkspaceDirectorySelection != false)
             AddHeaderAction(workspace);
+        var newFolder = PrimaryButton(
+            "新建收藏夹",
+            async (_, _) => await CreateLibraryFolderAsync());
+        ApplyWpfToolButtonStyle(newFolder);
+        newFolder.Padding = new Thickness(15, 8);
+        newFolder.Margin = headerActionMargin;
+        AutomationProperties.SetAutomationId(newFolder, "Library.NewFolder");
+        AddHeaderAction(newFolder);
+        var unclassifiedScope = PrimaryButton("谱库", (_, _) =>
+        {
+            viewModel.SetLibraryScope("unclassified");
+            viewModel.SetStatus("当前曲库视图：谱库工程（收藏夹收在顶部大卡片中）");
+        });
+        ApplyWpfToolButtonStyle(unclassifiedScope);
+        unclassifiedScope.Padding = new Thickness(15, 8);
+        unclassifiedScope.Margin = headerActionMargin;
+        AutomationProperties.SetAutomationId(unclassifiedScope, "Library.Scope.Unclassified");
+        AddHeaderAction(unclassifiedScope);
+        var favoritesScope = PrimaryButton("收藏夹", (_, _) =>
+        {
+            viewModel.SetLibraryScope("favorites");
+            viewModel.SetStatus("当前曲库视图：收藏夹（与曲库相同的带图工程大视图，点击卡片展开谱面）");
+        });
+        ApplyWpfToolButtonStyle(favoritesScope);
+        favoritesScope.Padding = new Thickness(15, 8);
+        favoritesScope.Margin = headerActionMargin;
+        AutomationProperties.SetAutomationId(favoritesScope, "Library.Scope.Favorites");
+        AddHeaderAction(favoritesScope);
+        var malodyPlugin = PrimaryButton(
+            "MalodyV 插件",
+            async (_, _) => await OpenVideoPluginHelpAsync());
+        ApplyWpfToolButtonStyle(malodyPlugin);
+        malodyPlugin.Padding = new Thickness(15, 8);
+        malodyPlugin.Margin = headerActionMargin;
+        AutomationProperties.SetAutomationId(malodyPlugin, "Library.MalodyVPlugin");
+        AddHeaderAction(malodyPlugin);
         var refresh = PrimaryButton(
             "刷新索引",
             async (_, _) => await RefreshLibraryWithErrorUiAsync());
@@ -4762,11 +4833,58 @@ public sealed class MainWindow : PlatformWindow
         libraryView.Children.Add(footerBorder);
     }
 
+    private Task OpenLibrarySpecialFolderAsync(DesktopLibraryFolderView view)
+    {
+        if (view.Folder.IsFavoritesShortcut)
+        {
+            viewModel.SetLibraryScope("favorites");
+            viewModel.SetStatus("收藏夹：与曲库相同的带图工程大视图，点击工程卡片展开谱面");
+        }
+        return Task.CompletedTask;
+    }
+
     private ContextMenu CreateLibraryFolderContextMenu()
     {
+        var renameMenuItem = new MenuItem
+        {
+            Header = "重命名收藏夹…",
+            Background = Brushes.Transparent,
+            Foreground = new SolidColorBrush(Color.Parse("#E7EAEB")),
+            Padding = new Thickness(13, 8),
+            MinWidth = 190
+        };
+        AutomationProperties.SetAutomationId(renameMenuItem, "Library.RenameFolder");
+        renameMenuItem.Click += async (_, _) =>
+        {
+            var folder = SelectedLibraryFolderForContextMenu();
+            if (folder != null) await RenameLibraryFolderAsync(folder);
+        };
+        var revealFolder = new MenuItem
+        {
+            Header = "在文件资源管理器中打开",
+            Background = Brushes.Transparent,
+            Foreground = new SolidColorBrush(Color.Parse("#E7EAEB")),
+            Padding = new Thickness(13, 8),
+            MinWidth = 190
+        };
+        AutomationProperties.SetAutomationId(revealFolder, "Library.RevealFolder");
+        revealFolder.Click += (_, _) =>
+        {
+            var folder = SelectedLibraryFolderForContextMenu();
+            if (folder != null) RevealLibraryFolder(folder);
+        };
+        var moveFolderTo = new MenuItem
+        {
+            Header = "加入收藏夹 / 移动",
+            Background = Brushes.Transparent,
+            Foreground = new SolidColorBrush(Color.Parse("#E7EAEB")),
+            Padding = new Thickness(13, 8),
+            MinWidth = 190
+        };
+        AutomationProperties.SetAutomationId(moveFolderTo, "Library.FolderMoveTo");
         var deleteMenuItem = new MenuItem
         {
-            Header = "删除此歌曲文件夹",
+            Header = "删除此收藏夹",
             Foreground = new SolidColorBrush(Color.Parse("#FFD4D4")),
             Background = Brushes.Transparent,
             Padding = new Thickness(13, 8),
@@ -4778,7 +4896,7 @@ public sealed class MainWindow : PlatformWindow
             "Library.DeleteContextMenuItem");
         var contextMenu = new ContextMenu
         {
-            ItemsSource = new[] { deleteMenuItem },
+            ItemsSource = new object[] { moveFolderTo, renameMenuItem, revealFolder, new Separator(), deleteMenuItem },
             Background = new SolidColorBrush(Color.Parse("#1A1E21")),
             Foreground = new SolidColorBrush(Color.Parse("#E7EAEB")),
             BorderBrush = new SolidColorBrush(Color.Parse("#3A4246")),
@@ -4801,8 +4919,32 @@ public sealed class MainWindow : PlatformWindow
                 ? libraryList.SelectedItems?.OfType<DesktopLibraryFolderView>().Count() ?? 0
                 : 1;
             deleteMenuItem.Header = count > 1
-                ? AvaloniaLocalizationCatalog.Format("删除所选 {0} 个歌曲文件夹", count)
-                : "删除此歌曲文件夹";
+                ? AvaloniaLocalizationCatalog.Format("删除所选 {0} 个收藏夹", count)
+                : "删除此收藏夹";
+            var folderForMenu = SelectedLibraryFolderForContextMenu();
+            var folderMoveItems = new List<object>();
+            if (folderForMenu != null)
+            {
+                foreach (var target in EnumerateLibraryFolderMoveTargets(folderForMenu))
+                {
+                    var targetPath = target;
+                    var entry = new MenuItem
+                    {
+                        Header = Path.GetFileName(targetPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)),
+                        Background = Brushes.Transparent,
+                        Foreground = new SolidColorBrush(Color.Parse("#E7EAEB")),
+                        Padding = new Thickness(11, 6)
+                    };
+                    entry.Click += async (_, _) =>
+                    {
+                        var current = SelectedLibraryFolderForContextMenu() ?? folderForMenu;
+                        await MoveLibraryFolderAsync(current, targetPath);
+                    };
+                    folderMoveItems.Add(entry);
+                }
+            }
+            moveFolderTo.ItemsSource = folderMoveItems;
+            moveFolderTo.IsEnabled = folderMoveItems.Count > 0;
         };
         contextMenu.Closed += (_, _) => pendingLibraryContextMenuItem = null;
         deleteMenuItem.Click += async (_, _) => await DeleteSelectedLibraryFoldersAsync();
@@ -4838,11 +4980,51 @@ public sealed class MainWindow : PlatformWindow
         AutomationProperties.SetAutomationId(delete, "Library.ChartDelete");
         delete.Click += async (_, _) => await DeleteLibraryChartAsync(chart);
 
+        var moveTo = new MenuItem
+        {
+            Header = "加入收藏夹 / 移动",
+            Background = Brushes.Transparent,
+            Foreground = new SolidColorBrush(Color.Parse("#E7EAEB")),
+            Padding = new Thickness(13, 8),
+            MinWidth = 190
+        };
+        AutomationProperties.SetAutomationId(moveTo, "Library.MoveToFolder");
+        var moveItems = new List<object>();
+        foreach (var target in EnumerateLibraryMoveTargets(chart))
+        {
+            var targetPath = target;
+            var item = new MenuItem
+            {
+                Header = Path.GetFileName(targetPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)),
+                Background = Brushes.Transparent,
+                Foreground = new SolidColorBrush(Color.Parse("#E7EAEB")),
+                Padding = new Thickness(11, 6)
+            };
+            item.Click += async (_, _) => await MoveLibraryChartToFolderAsync(chart, targetPath);
+            moveItems.Add(item);
+        }
+        var newFolderAndMove = new MenuItem
+        {
+            Header = "新建文件夹并移动…",
+            Background = Brushes.Transparent,
+            Foreground = new SolidColorBrush(Color.Parse("#79B8BD")),
+            Padding = new Thickness(11, 6)
+        };
+        newFolderAndMove.Click += async (_, _) =>
+        {
+            var created = await PromptCreateLibraryFolderAsync();
+            if (created != null) await MoveLibraryChartToFolderAsync(chart, created);
+        };
+        if (moveItems.Count > 0) moveItems.Add(new Separator());
+        moveItems.Add(newFolderAndMove);
+        moveTo.ItemsSource = moveItems;
+
         var contextMenu = new ContextMenu
         {
             ItemsSource = new object[]
             {
                 reveal,
+                moveTo,
                 new Separator(),
                 delete
             },
@@ -4857,6 +5039,291 @@ public sealed class MainWindow : PlatformWindow
             "Library.ChartContextMenu");
         popupScaleController.Attach(contextMenu);
         return contextMenu;
+    }
+
+    private DesktopLibraryFolderEntry? SelectedLibraryFolderForContextMenu()
+    {
+        var view = libraryList.SelectedItems?.OfType<DesktopLibraryFolderView>().FirstOrDefault();
+        if (view != null) return view.Folder.IsFavoritesShortcut ? null : view.Folder;
+        if (pendingLibraryContextMenuItem != null)
+        {
+            var index = libraryList.IndexFromContainer(pendingLibraryContextMenuItem);
+            if (index >= 0 && index < viewModel.LibraryFolders.Count &&
+                !viewModel.LibraryFolders[index].Folder.IsFavoritesShortcut)
+                return viewModel.LibraryFolders[index].Folder;
+        }
+        return null;
+    }
+
+    private static bool IsPathSameOrInside(string path, string folder)
+    {
+        try
+        {
+            var fullPath = Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            var fullFolder = Path.GetFullPath(folder).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            if (string.Equals(fullPath, fullFolder, StringComparison.OrdinalIgnoreCase)) return true;
+            return fullPath.StartsWith(fullFolder + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+        }
+        catch { return false; }
+    }
+
+    private async Task<string?> PromptCreateLibraryFolderAsync()
+    {
+        var dialog = new TextPromptDialog(
+            "新建收藏夹",
+            "收藏夹会创建在曲库根目录；之后可从谱面或歌曲工程的右键菜单「加入收藏夹」移入。",
+            "创建",
+            "创建",
+            displayScaleSettings.UiScale,
+            displayScaleSettings.FontScale);
+        var input = (await dialog.ShowDialog<string?>(this))?.Trim();
+        if (string.IsNullOrWhiteSpace(input)) return null;
+        if (input is "." or ".." || input.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
+            input.Contains(Path.DirectorySeparatorChar) || input.Contains(Path.AltDirectorySeparatorChar))
+        {
+            viewModel.SetStatus("文件夹名称包含无效字符，请重新命名。");
+            return null;
+        }
+        try
+        {
+            var root = Path.GetFullPath(viewModel.ResolvedWorkspaceRoot);
+            var favoritesRoot = Path.Combine(root, "收藏夹");
+            Directory.CreateDirectory(favoritesRoot);
+            var target = Path.Combine(favoritesRoot, input);
+            if (Directory.Exists(target) || File.Exists(target))
+            {
+                viewModel.SetStatus(AvaloniaLocalizationCatalog.Format("文件夹已存在：{0}", input));
+                return null;
+            }
+            Directory.CreateDirectory(target);
+            File.WriteAllText(Path.Combine(target, ".lumachart-collection"), "{\"kind\":\"favorite\"}");
+            await RefreshLibraryWithErrorUiAsync();
+            viewModel.SetLibraryScope("favorites");
+            viewModel.SetStatus(AvaloniaLocalizationCatalog.Format("已创建收藏夹：{0}", input));
+            return target;
+        }
+        catch (Exception exception)
+        {
+            viewModel.SetStatus(AvaloniaLocalizationCatalog.Format("创建文件夹失败：{0}", exception.Message));
+            return null;
+        }
+    }
+
+    private async Task CreateLibraryFolderAsync() => await PromptCreateLibraryFolderAsync();
+
+    private async Task RenameLibraryFolderAsync(DesktopLibraryFolderEntry folder)
+    {
+        var dialog = new TextPromptDialog(
+            "重命名收藏夹",
+            "将重命名该收藏夹及其中的所有谱面工程。",
+            folder.FolderName,
+            "保存",
+            displayScaleSettings.UiScale,
+            displayScaleSettings.FontScale);
+        var input = (await dialog.ShowDialog<string?>(this))?.Trim();
+        if (string.IsNullOrWhiteSpace(input) || string.Equals(input, folder.FolderName, StringComparison.Ordinal))
+            return;
+        if (input is "." or ".." || input.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
+            input.Contains(Path.DirectorySeparatorChar) || input.Contains(Path.AltDirectorySeparatorChar))
+        {
+            viewModel.SetStatus("文件夹名称包含无效字符，请重新命名。");
+            return;
+        }
+        try
+        {
+            var source = Path.GetFullPath(folder.FolderPath);
+            var parent = Path.GetDirectoryName(source);
+            if (string.IsNullOrWhiteSpace(parent)) return;
+            var target = Path.Combine(parent, input);
+            if (Directory.Exists(target) || File.Exists(target))
+            {
+                viewModel.SetStatus(AvaloniaLocalizationCatalog.Format("同名文件夹已存在：{0}", input));
+                return;
+            }
+            if (CaptureLibraryOpenDocuments().Any(document =>
+                    document.Paths.Any(path => IsPathSameOrInside(path, source))))
+            {
+                viewModel.SetStatus("该文件夹中有谱面正在编辑，请先关闭相关标签页再重命名。");
+                return;
+            }
+            Directory.Move(source, target);
+            await RefreshLibraryWithErrorUiAsync();
+            viewModel.SetStatus(AvaloniaLocalizationCatalog.Format("已重命名文件夹：{0}", input));
+        }
+        catch (Exception exception)
+        {
+            viewModel.SetStatus(AvaloniaLocalizationCatalog.Format("重命名文件夹失败：{0}", exception.Message));
+        }
+    }
+
+    private static void RevealLibraryFolder(DesktopLibraryFolderEntry folder)
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo("explorer.exe")
+            {
+                UseShellExecute = true,
+                ArgumentList = { Path.GetFullPath(folder.FolderPath) }
+            });
+        }
+        catch { }
+    }
+
+    private static bool IsLibraryCollectionDirectory(string directory)
+    {
+        try
+        {
+            if (File.Exists(Path.Combine(directory, ".lumachart-collection"))) return true;
+            var hasDirectChart = Directory.EnumerateFiles(directory)
+                .Any(file => Path.GetExtension(file).Equals(".mc", StringComparison.OrdinalIgnoreCase) ||
+                             Path.GetExtension(file).Equals(".osu", StringComparison.OrdinalIgnoreCase));
+            var hasSongSubfolder = Directory.EnumerateDirectories(directory)
+                .Any(sub => Path.GetFileName(sub).StartsWith("_song_", StringComparison.OrdinalIgnoreCase));
+            return !hasDirectChart && !hasSongSubfolder;
+        }
+        catch { return false; }
+    }
+
+    private IReadOnlyList<string> EnumerateFavoriteCollectionDirectories()
+    {
+        var root = Path.GetFullPath(viewModel.ResolvedWorkspaceRoot);
+        var result = new List<string>();
+        var favoriteRoot = Path.Combine(root, "收藏夹");
+        try
+        {
+            if (Directory.Exists(favoriteRoot)) result.AddRange(Directory.GetDirectories(favoriteRoot));
+            if (Directory.Exists(root))
+                result.AddRange(Directory.GetDirectories(root).Where(dir =>
+                    !string.Equals(Path.GetFileName(dir), "收藏夹", StringComparison.OrdinalIgnoreCase) &&
+                    IsLibraryCollectionDirectory(dir)));
+        }
+        catch { }
+        return result.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+    }
+
+    private IReadOnlyList<string> EnumerateLibraryMoveTargets(DesktopLibraryChartEntry chart)
+    {
+        var root = Path.GetFullPath(viewModel.ResolvedWorkspaceRoot);
+        var source = Path.GetFullPath(chart.FolderPath);
+        var targets = new List<string>();
+        try
+        {
+            targets.AddRange(EnumerateFavoriteCollectionDirectories());
+        }
+        catch { }
+        return targets
+            .Select(path => Path.GetFullPath(path))
+            .Where(path => !IsPathSameOrInside(path, source) && !string.Equals(path, source, StringComparison.OrdinalIgnoreCase))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(path => Path.GetFileName(path), StringComparer.CurrentCultureIgnoreCase)
+            .ToArray();
+    }
+
+    private IReadOnlyList<string> EnumerateLibraryFolderMoveTargets(DesktopLibraryFolderEntry folder)
+    {
+        var root = Path.GetFullPath(viewModel.ResolvedWorkspaceRoot);
+        var source = Path.GetFullPath(folder.FolderPath);
+        var targets = new List<string>();
+        try
+        {
+            targets.AddRange(EnumerateFavoriteCollectionDirectories());
+        }
+        catch { }
+        return targets
+            .Select(path => Path.GetFullPath(path))
+            .Where(path => !IsPathSameOrInside(path, source) && !string.Equals(path, source, StringComparison.OrdinalIgnoreCase))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Where(path => !string.Equals(path.TrimEnd(Path.DirectorySeparatorChar), root.TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase))
+            .OrderBy(path => Path.GetFileName(path), StringComparer.CurrentCultureIgnoreCase)
+            .ToArray();
+    }
+
+    private async Task MoveLibraryFolderAsync(DesktopLibraryFolderEntry folder, string targetFolder)
+    {
+        try
+        {
+            var root = Path.GetFullPath(viewModel.ResolvedWorkspaceRoot);
+            var source = Path.GetFullPath(folder.FolderPath);
+            var target = Path.GetFullPath(targetFolder);
+            if (string.Equals(source.TrimEnd(Path.DirectorySeparatorChar), root.TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase))
+            {
+                viewModel.SetStatus("曲库根目录不能作为收藏夹移动。");
+                return;
+            }
+            if (IsPathSameOrInside(target, source) || !Directory.Exists(target))
+            {
+                viewModel.SetStatus("目标收藏夹无效，或位于当前收藏夹内部。");
+                return;
+            }
+            var destination = Path.Combine(target, Path.GetFileName(source.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)));
+            if (string.Equals(destination, source, StringComparison.OrdinalIgnoreCase))
+            {
+                viewModel.SetStatus("该工程已经在这个收藏夹中。");
+                return;
+            }
+            if (Directory.Exists(destination) || File.Exists(destination))
+            {
+                viewModel.SetStatus("目标收藏夹中已有同名工程目录，未移动。");
+                return;
+            }
+            if (CaptureLibraryOpenDocuments().Any(document =>
+                    document.Paths.Any(path => IsPathSameOrInside(path, source))))
+            {
+                viewModel.SetStatus("该收藏夹中的谱面正在编辑，请先关闭相关标签页再移动。");
+                return;
+            }
+            await Task.Run(() => Directory.Move(source, destination));
+            await RefreshLibraryWithErrorUiAsync();
+            viewModel.SetStatus(AvaloniaLocalizationCatalog.Format("已将工程「{0}」移动到收藏夹「{1}」", Path.GetFileName(source), Path.GetFileName(target)));
+        }
+        catch (Exception exception)
+        {
+            viewModel.SetStatus(AvaloniaLocalizationCatalog.Format("移动谱面工程失败：{0}", exception.Message));
+        }
+    }
+
+    private async Task MoveLibraryChartToFolderAsync(DesktopLibraryChartEntry chart, string targetFolder)
+    {
+        try
+        {
+            var root = Path.GetFullPath(viewModel.ResolvedWorkspaceRoot);
+            var source = Path.GetFullPath(chart.FolderPath);
+            var target = Path.GetFullPath(targetFolder);
+            if (string.Equals(source.TrimEnd(Path.DirectorySeparatorChar), root.TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase))
+            {
+                viewModel.SetStatus("曲库根目录中的散谱面没有独立工程文件夹，请先在资源管理器中整理后再移动。");
+                return;
+            }
+            if (IsPathSameOrInside(target, source) || !Directory.Exists(target))
+            {
+                viewModel.SetStatus("目标文件夹无效，或位于当前工程文件夹内部。");
+                return;
+            }
+            var destination = Path.Combine(target, Path.GetFileName(source.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)));
+            if (string.Equals(destination, source, StringComparison.OrdinalIgnoreCase))
+            {
+                viewModel.SetStatus("该谱面已经在这个文件夹中。");
+                return;
+            }
+            if (Directory.Exists(destination) || File.Exists(destination))
+            {
+                viewModel.SetStatus("目标文件夹中已有同名工程目录，未移动。");
+                return;
+            }
+            if (CaptureLibraryOpenDocuments().Any(document =>
+                    document.Paths.Any(path => IsPathSameOrInside(path, source))))
+            {
+                viewModel.SetStatus("该谱面工程正在编辑，请先关闭相关标签页再移动。");
+                return;
+            }
+            await Task.Run(() => Directory.Move(source, destination));
+            await RefreshLibraryWithErrorUiAsync();
+            viewModel.SetStatus(AvaloniaLocalizationCatalog.Format("已将「{0}」移动到文件夹「{1}」", Path.GetFileName(source), Path.GetFileName(target)));
+        }
+        catch (Exception exception)
+        {
+            viewModel.SetStatus(AvaloniaLocalizationCatalog.Format("移动谱面工程失败：{0}", exception.Message));
+        }
     }
 
     private void RevealLibraryChart(DesktopLibraryChartEntry chart)
@@ -5102,6 +5569,13 @@ public sealed class MainWindow : PlatformWindow
             eventArgs.Handled = true;
             return;
         }
+        if (index >= 0 && viewModel.LibraryFolders[index].Folder.IsFavoritesShortcut)
+        {
+            // The favorites launcher card is navigation only; it has no rename,
+            // move or delete context actions.
+            eventArgs.Handled = true;
+            return;
+        }
         if (index >= 0 && !libraryList.Selection.IsSelected(index))
             libraryList.SelectedIndex = index;
     }
@@ -5123,7 +5597,8 @@ public sealed class MainWindow : PlatformWindow
             var card = new LibraryFolderCard(
                 OpenChartAsync,
                 CreateLibraryChartContextMenu,
-                libraryFolderExpansionState)
+                libraryFolderExpansionState,
+                openSpecialFolder: OpenLibrarySpecialFolderAsync)
             {
                 DataContext = view,
                 HorizontalAlignment = HorizontalAlignment.Stretch,
@@ -5152,7 +5627,8 @@ public sealed class MainWindow : PlatformWindow
             (view, _) => new LibraryFolderCard(
                 OpenChartAsync,
                 CreateLibraryChartContextMenu,
-                libraryFolderExpansionState)
+                libraryFolderExpansionState,
+                openSpecialFolder: OpenLibrarySpecialFolderAsync)
             {
                 DataContext = view,
                 HorizontalAlignment = HorizontalAlignment.Stretch,
@@ -5169,7 +5645,8 @@ public sealed class MainWindow : PlatformWindow
                 var card = new LibraryFolderCard(
                     OpenChartAsync,
                     CreateLibraryChartContextMenu,
-                    libraryFolderExpansionState)
+                    libraryFolderExpansionState,
+                    openSpecialFolder: OpenLibrarySpecialFolderAsync)
                 {
                     HorizontalAlignment = HorizontalAlignment.Stretch,
                     VerticalAlignment = VerticalAlignment.Stretch
@@ -5287,6 +5764,7 @@ public sealed class MainWindow : PlatformWindow
         DeleteLibraryFoldersAsync(
             libraryList.SelectedItems?
                 .OfType<DesktopLibraryFolderView>()
+                .Where(view => !view.Folder.IsFavoritesShortcut)
                 .Select(view => view.Folder)
                 .ToArray() ?? []);
 
@@ -5511,11 +5989,18 @@ public sealed class MainWindow : PlatformWindow
         exportButton = CommandIconTextButton(
             "导出",
             "M8,2 V10 M5,7 L8,10 L11,7 M3,12 V14 H13 V12",
-            async (_, _) => await BeginChartExportAsync(),
+            async (_, _) =>
+            {
+                // 4KSP export is built into the original gear export button.
+                if (viewModel.ActiveTab?.Session.Document.IsVivid4Ksp == true)
+                    await ExportVividMczAsync();
+                else
+                    await BeginChartExportAsync();
+            },
             iconWidth: 17);
         AutomationProperties.SetAutomationId(exportButton, "Editor.Export");
-        AutomationProperties.SetHelpText(exportButton, "导出 Malody 或 osu!mania 单谱、整谱或倍速谱包");
-        ToolTip.SetTip(exportButton, "导出 Malody / osu!mania / 倍速包");
+        AutomationProperties.SetHelpText(exportButton, "导出 Malody / osu!mania / 倍速包；4KSP 谱面自动导出 4KSP MCZ");
+        ToolTip.SetTip(exportButton, "导出 Malody / osu!mania / 倍速包（4KSP → 导出 4KSP MCZ）");
         fileCommands.Children.Add(exportButton);
 
         var backupButton = CommandIconTextButton(
@@ -5689,18 +6174,15 @@ public sealed class MainWindow : PlatformWindow
         };
         AutomationProperties.SetName(proGridColumnSlider, "Pro Editor Column Count");
         AutomationProperties.SetAutomationId(proGridColumnSlider, "Settings.ProEditorColumns");
-        divisionPicker.ItemsSource = TimelineSubdivisionCheckPalette.EditorDivisions;
-        divisionPicker.ItemTemplate = new FuncDataTemplate<int>((value, _) => new TextBlock
-        {
-            Text = TimelineSubdivisionCheckPalette.FormatDivisionLabel(value)
-        });
-        divisionPicker.SelectedItem = editorViewSettings.SnapDivision;
+        divisionPicker.ItemsSource = divisionPickLabels;
         divisionPicker.Width = 86;
         divisionPicker.SelectionChanged += (_, _) =>
         {
-            if (viewModel.ActiveTab != null && divisionPicker.SelectedItem is int division)
-                SetQuickSnapDivision(division);
+            var index = divisionPicker.SelectedIndex;
+            if (viewModel.ActiveTab != null && index >= 0 && index < divisionPickValues.Count)
+                SetQuickSnapDivision(divisionPickValues[index]);
         };
+        SelectDivisionPicker(editorViewSettings.SnapDivision);
         commandMenu.Background = new SolidColorBrush(Color.Parse("#F515181A"));
         commandMenu.BorderBrush = new SolidColorBrush(Color.Parse("#3A4045"));
         commandMenu.BorderThickness = new Thickness(1);
@@ -7498,6 +7980,18 @@ public sealed class MainWindow : PlatformWindow
             right, TimelineTool.VividBackgroundEdit, "装饰自定义", "M2,4 H15 V8 H2 Z M4,10 H13 V15 H4 Z M6,6 V13");
         AddQuickTimelineToolButton(
             right, TimelineTool.VividBackgroundNodeCreate, "节点创建", "M8,2 V16 M2,9 H14 M8,7 A2,2 0 1 0 8,11 A2,2 0 1 0 8,7");
+        quickVsmMarkersButton = QuickPaletteButton(
+            "SV/FX 开", "M3,2 H13 V15 H3 Z M8,2 V15 M5,6 H11 M5,9 H11",
+            (_, _) =>
+            {
+                timeline.ShowVsmEffectMarkers = !timeline.ShowVsmEffectMarkers;
+                fourKspVsmEditor?.SetTimelineMarkersVisible(timeline.ShowVsmEffectMarkers);
+                UpdateTimelineToolButtons();
+                timeline.InvalidateVisual();
+            }, out quickVsmMarkersLabel);
+        AutomationProperties.SetAutomationId(quickVsmMarkersButton, "Editor.VsmMarkers.Toggle");
+        ToolTip.SetTip(quickVsmMarkersButton, "显示 / 隐藏时间轴右侧的 SV / FX 区间标记");
+        right.Children.Add(quickVsmMarkersButton);
         AddQuickTimelineToolButton(
             right, TimelineTool.Erase, "擦除", "M2,11 L10,2 L15,7 L8,14 H4 Z M8,14 H15");
         var quickGroupButton = QuickPaletteButton("分组 0", "M8.5,1 A7.5,7.5 0 1 1 8.5,16 A7.5,7.5 0 1 1 8.5,1",
@@ -7652,8 +8146,33 @@ public sealed class MainWindow : PlatformWindow
     private Control BuildVividNotePalette()
     {
         vividPaletteBodyControl = new VividNotePalette(timeline.VividPlacementStyle);
+        vividPaletteBodyControl.PlayheadBeatProvider = () => timeline.CurrentBeat;
+        vividPaletteBodyControl.SdvxPreviewToggleRequested += enabled =>
+        {
+            timeline.ShowSdvxNotes = enabled;
+            timeline.InvalidateVisual();
+            viewModel.SetStatus(enabled ? "已显示 SDVX 音弧/大音符预览" : "已隐藏 SDVX 音弧/大音符预览（数据仍保留）");
+        };
         vividPaletteBodyControl.StyleRequested += OnVividStyleRequested;
+        vividPaletteBodyControl.OutOfBoundsSettingsRequested += OnVividOobSettingsRequested;
+        vividPaletteBodyControl.WideKeySettingsRequested += OnVividWideKeySettingsRequested;
+        vividPaletteBodyControl.ViewDistanceRequested += OnVividViewDistanceRequested;
+        vividPaletteBodyControl.ViewDistanceModeRequested += OnVividViewDistanceModeRequested;
+        vividPaletteBodyControl.EditorScrollEffectsToggleRequested += OnEditorScrollEffectsToggleRequested;
+        vividPaletteBodyControl.SubColumnPlacementRequested += OnSubColumnPlacementRequested;
+        vividPaletteBodyControl.SubColumnWidthRequested += OnSubColumnWidthRequested;
+        vividPaletteBodyControl.TrackDecalWidthRequested += OnTrackDecalWidthRequested;
+        vividPaletteBodyControl.QuickDecorationPreviewRequested += OnQuickDecorationPreviewRequested;
+        vividPaletteBodyControl.QuickDecorationOptionsChanged += OnQuickDecorationOptionsChanged;
+        vividPaletteBodyControl.QuickFontImportRequested += OnQuickFontImportRequested;
+        vividPaletteBodyControl.QuickMediaImportRequested += OnQuickMediaImportRequested;
+        vividPaletteBodyControl.OobTracksChangedRequested += OnVividOobTracksChanged;
+        vividPaletteBodyControl.OobTrackCopyRequested += OnVividOobTrackCopyRequested;
+        vividPaletteBodyControl.OobTrackPasteAtPlayheadRequested += OnVividOobTrackPasteAtPlayheadRequested;
         vividPaletteBodyControl.BackgroundShapePresetRequested += ApplyVividBackgroundShapePreset;
+        vividPaletteBodyControl.BackgroundRestorePlacementRequested += RestoreSelectedVividBackgroundPlacement;
+        vividPaletteBodyControl.BackgroundResetOriginalRequested += ResetSelectedVividBackgroundOriginal;
+        vividPaletteBodyControl.NoteOverallWidthRequested += OnVividNoteOverallWidthRequested;
         vividPaletteCollapseButton.Content = "−";
         vividPaletteCollapseButton.Width = 23;
         vividPaletteCollapseButton.Height = 20;
@@ -7743,11 +8262,13 @@ public sealed class MainWindow : PlatformWindow
         vividPaletteContent.Spacing = 4;
         vividPaletteContent.Children.Add(header);
         vividPaletteContent.Children.Add(vividPaletteBodyControl);
-        vividPaletteScaleHost.Stretch = Stretch.Uniform;
+        // No Viewbox: the 4KSP panel uses native text/control metrics and lets
+        // the inner ScrollViewer fill the remaining height. This avoids stretched
+        // content and covered labels when the palette is resized.
         vividPaletteScaleHost.Child = vividPaletteContent;
         vividPaletteScaleHost.Width = vividPaletteWidth;
         vividPaletteScaleHost.Height = vividPaletteHeight;
-        var contentHost = new Grid();
+        var contentHost = new Grid { ClipToBounds = true };
         contentHost.Children.Add(vividPaletteScaleHost);
         contentHost.Children.Add(vividPaletteResizeGrip);
         vividPalette.Child = contentHost;
@@ -7762,6 +8283,11 @@ public sealed class MainWindow : PlatformWindow
         vividPaletteCollapseButton.Content = vividPaletteCollapsed ? "+" : "−";
         vividPaletteScaleHost.Width = vividPaletteWidth;
         vividPaletteScaleHost.Height = vividPaletteCollapsed ? 40 : vividPaletteHeight;
+        // Border padding/border consume 6 px per side; the header is 28 px with
+        // 4 px spacing. Give the palette body the exact remaining area so its
+        // ScrollViewer scrolls instead of stretching or covering text.
+        vividPaletteBodyControl.Width = Math.Max(240, vividPaletteWidth - 12);
+        vividPaletteBodyControl.Height = vividPaletteCollapsed ? 0 : Math.Max(120, vividPaletteHeight - 44);
     }
 
     private void VividPaletteHeader_PointerPressed(object? sender, PointerPressedEventArgs eventArgs)
@@ -7849,10 +8375,7 @@ public sealed class MainWindow : PlatformWindow
         vividPaletteHeight = size.Height;
         vividPaletteCollapsed = false;
         vividPaletteTransform.X = vividPaletteResizeStartTransformX + size.Width - vividPaletteResizeStartWidth;
-        vividPaletteBodyControl!.IsVisible = true;
-        vividPaletteCollapseButton.Content = "−";
-        vividPaletteScaleHost.Width = vividPaletteWidth;
-        vividPaletteScaleHost.Height = vividPaletteHeight;
+        ApplyVividPaletteLayout();
         eventArgs.Handled = true;
     }
 
@@ -8547,11 +9070,25 @@ public sealed class MainWindow : PlatformWindow
         SetQuickSnapDivision(target);
     }
 
+    private void SelectDivisionPicker(int division)
+    {
+        var index = divisionPickValues.IndexOf(division);
+        if (index < 0)
+        {
+            divisionPickValues.Add(division);
+            divisionPickLabels.Add(TimelineSubdivisionCheckPalette.FormatDivisionLabel(division));
+            divisionPicker.ItemsSource = null;
+            divisionPicker.ItemsSource = divisionPickLabels;
+            index = divisionPickValues.Count - 1;
+        }
+        if (divisionPicker.SelectedIndex != index) divisionPicker.SelectedIndex = index;
+    }
+
     private void SetQuickSnapDivision(int division, bool addCustomDivisionItem = true)
     {
         division = Math.Clamp(division, 1, 1920);
         if (viewModel.ActiveTab is { } tab) tab.Session.SnapDivision = division;
-        divisionPicker.SelectedItem = division;
+        SelectDivisionPicker(division);
         editorViewSettings = editorViewSettings.WithSnapDivision(division);
         SyncSettingsSnapBox(division, addCustomDivisionItem);
         RefreshQuickValuesPaletteValues();
@@ -9590,8 +10127,6 @@ public sealed class MainWindow : PlatformWindow
         AddToolboxItem(itemList, ToolboxSwapOuterInner, "内外对调");
         AddToolboxGroup(itemList, "视图");
         AddToolboxItem(itemList, ToolboxHideBodies, "隐藏面身");
-        AddToolboxGroup(itemList, "RM Free · MalodyV");
-        AddToolboxLaunchItem(itemList, "RmFreeConvert", "就地转为 RM Free →", () => ConvertActiveChartToRmFree());
 
         var listHost = new Border
         {
@@ -10237,10 +10772,10 @@ public sealed class MainWindow : PlatformWindow
         if (rmConvertButton == null) return;
         var document = viewModel.ActiveTab?.Session.Document;
         var active = document?.IsRmFree == true;
-        // Hide the RM option on the empty home/library page and in 4KSP mode.
-        rmConvertButton.IsVisible = document != null && !document.IsVivid4Ksp &&
-                                    (active || document.KeyCount is 4 or 5 or 6);
-        rmConvertButton.IsEnabled = rmConvertButton.IsVisible;
+        // Conversion lives only under chart metadata now; the title-bar button
+        // stays hidden and is kept only for legacy state text/tooltips.
+        rmConvertButton.IsVisible = false;
+        rmConvertButton.IsEnabled = false;
         if (rmExportButton != null)
         {
             rmExportButton.IsVisible = active;
@@ -10261,6 +10796,29 @@ public sealed class MainWindow : PlatformWindow
         ToolTip.SetTip(rmConvertButton, active
             ? "当前是 MalodyV Slide Free RM 模式。点击转回普通 Key 模式：折线/滑条→长条（LN），Flick/Tap→普通单键，Ctrl+Z 可撤销；要导出 MalodyV 请用右侧“导出 RM MCZ”"
             : "将当前 Key 谱面就地转换为 MalodyV Slide Free RM（4K/5K/6K）；已有 Tap 保留，长条变为绿色直滑条，Ctrl+Z 可撤销");
+        RefreshMetadataModeConversion(document);
+    }
+
+    private void RefreshMetadataModeConversion(ChartDocument? document)
+    {
+        if (metadataRmConvertButton == null || metadataVividConvertButton == null) return;
+        var vivid = document?.IsVivid4Ksp == true;
+        var rm = document?.IsRmFree == true;
+        var canRm = document != null && !vivid && (rm || document.KeyCount is 4 or 5 or 6);
+        metadataRmConvertButton.IsVisible = canRm;
+        metadataRmConvertButton.IsEnabled = canRm;
+        metadataRmConvertButton.Content = rm ? "转回 Key 模式" : "转为 RM Free";
+        var canVivid = document != null && !rm && !vivid && document.KeyCount == 4;
+        metadataVividConvertButton.IsVisible = canVivid;
+        metadataVividConvertButton.IsEnabled = canVivid;
+        if (metadataModeConversionStatusText != null)
+        {
+            metadataModeConversionStatusText.Text = vivid
+                ? "当前为 4KSP 模式：单向转换，不可回滚。4KSP MCZ 导出请使用顶部齿轮菜单的「导出」按钮。"
+                : rm
+                    ? "当前为 RM Free 模式：可点击「转回 Key 模式」。RM 导出仍可用标题栏的「导出 RM MCZ」。"
+                    : "RM Free 可随时转回 Key 模式；4KSP 为单向转换，转换后不可回滚。";
+        }
     }
 
     private void RefreshVividModeUi()
@@ -10270,13 +10828,14 @@ public sealed class MainWindow : PlatformWindow
         var document = activeTab?.Session.Document;
         var active = document?.IsVivid4Ksp == true;
         var canConvert = document != null && !document.IsRmFree && !active && document.KeyCount == 4;
-        // Conversion is one-way: once 4KSP is active there is no exit button.
-        vividConvertButton.IsVisible = canConvert;
-        vividConvertButton.IsEnabled = canConvert;
+        // Conversion lives under chart metadata now; 4KSP export lives in the
+        // gear export button, so title-bar buttons stay hidden.
+        vividConvertButton.IsVisible = false;
+        vividConvertButton.IsEnabled = false;
         if (vividExportButton != null)
         {
-            vividExportButton.IsVisible = active;
-            vividExportButton.IsEnabled = active;
+            vividExportButton.IsVisible = false;
+            vividExportButton.IsEnabled = false;
         }
         if (vividNotePickerButton != null)
         {
@@ -10303,11 +10862,37 @@ public sealed class MainWindow : PlatformWindow
                     vividPaletteBodyControl.SetGlobalSideColor(singleSideColor);
                 }
                 vividPaletteBodyControl.SetCanConvert(activeTab?.Session.Selection.Count > 0);
+                SyncVividExperimentSettings(activeTab);
                 ApplyVividPaletteLayout();
             }
         }
         if (vividInspectorPanel != null)
             vividInspectorPanel.IsVisible = false;
+        RefreshMetadataModeConversion(document);
+    }
+
+    /// <summary>
+    /// Opens the VSM editor page (Timing → 4KSPSV → VSM 效果与脚本) and, when
+    /// invoked from a timeline marker, selects the mod at that beat.
+    /// </summary>
+    private void RevealVsmEditor(double? beat = null)
+    {
+        var tab = viewModel.ActiveTab;
+        if (tab == null || !tab.Session.Document.IsVivid4Ksp) return;
+        if (!inspectorPanel.IsVisible)
+        {
+            inspectorPanel.IsVisible = true;
+            editorWorkbench.ColumnDefinitions[4].Width = new GridLength(350);
+            inspectorToggleButton.Content = "−";
+            ToolTip.SetTip(inspectorToggleButton, "收起右侧面板");
+        }
+        editorInspectorTabs.SelectedItem = timingInspectorTab;
+        timingSubTabIndex = 2;
+        fourKspSvMode = 1;
+        applyTimingShell?.Invoke();
+        fourKspVsmEditor?.SyncFromSession();
+        fourKspVsmEditor?.SetCurrentBeat(timeline.CurrentBeat);
+        if (beat.HasValue) fourKspVsmEditor?.SelectModNearBeat(beat.Value);
     }
 
     /// <summary>Native 4KSP mode switch: Key (4K) → vivid/stasis, or back to ordinary Key.</summary>
@@ -10405,7 +10990,27 @@ public sealed class MainWindow : PlatformWindow
         vividPaletteCollapsed = false;
         vividPaletteBodyControl?.SetSelectedStyle(timeline.VividPlacementStyle);
         vividPaletteBodyControl?.SetCanConvert(tab.Session.Selection.Count > 0);
+        SyncVividExperimentSettings(tab);
         ApplyVividPaletteLayout();
+    }
+
+    /// <summary>
+    /// Selecting a SDVX arc / big note loads its real style into the palette
+    /// (kind, colour, opacity, key-sound switch, effect, placement flags). The
+    /// brush then matches the selected note, so toggles like Key sound apply to
+    /// exactly the note the user is looking at instead of another kind's brush.
+    /// </summary>
+    private void SyncVividPaletteFromSdvxSelection()
+    {
+        var tab = viewModel.ActiveTab;
+        var palette = vividPaletteBodyControl;
+        if (tab == null || palette == null || !tab.Session.Document.IsVivid4Ksp) return;
+        var note = tab.Session.Document.Notes.FirstOrDefault(n =>
+            tab.Session.Selection.Contains(n.Id) && !n.IsDraft && n.VividType is 20 or 21);
+        if (note == null) return;
+        var synced = VividNoteStyle.FromNote(note);
+        timeline.VividPlacementStyle = synced;
+        palette.SetSelectedStyle(synced);
     }
 
     private void SyncVividPaletteFromBackgroundSelection()
@@ -10417,12 +11022,18 @@ public sealed class MainWindow : PlatformWindow
         var note = tab.Session.Document.Notes.FirstOrDefault(n =>
             tab.Session.Selection.Contains(n.Id) && !n.IsDraft && n.VividBackground);
         if (note == null) return;
+        SyncVividBackgroundCoordinateRange(tab);
         if (note.BgNodes is not { Count: >= 2 })
         {
+            var keyCount = Math.Max(1, tab.Session.Document.KeyCount);
+            var defaultCenter = note.OverflowColumn != 0
+                ? (note.OverflowColumn + 0.5) / keyCount
+                : (note.Lane + Math.Clamp(VividNoteStyle.FromNote(note).Width, 1, 4) / 2.0) / keyCount;
+            var defaultWidth = note.OverflowColumn != 0 ? 1.0 / keyCount : 1.0 / keyCount;
             note.BgNodes =
             [
-                new VividBgNode { Beat = note.Beat.Value, X = note.BgStartX, Width = note.BgStartWidth, CurveAfter = note.BgCurveBefore },
-                new VividBgNode { Beat = (note.EndBeat ?? note.Beat).Value, X = note.BgEndX, Width = note.BgEndWidth, CurveAfter = note.BgCurveAfter }
+                new VividBgNode { Beat = note.Beat.Value, X = double.IsFinite(note.BgStartX) ? note.BgStartX : defaultCenter, Width = double.IsFinite(note.BgStartWidth) ? note.BgStartWidth : defaultWidth, CurveAfter = note.BgCurveBefore },
+                new VividBgNode { Beat = (note.EndBeat ?? note.Beat).Value, X = double.IsFinite(note.BgEndX) ? note.BgEndX : defaultCenter, Width = double.IsFinite(note.BgEndWidth) ? note.BgEndWidth : defaultWidth, CurveAfter = note.BgCurveAfter }
             ];
         }
         var nodes = note.BgNodes.OrderBy(n => n.Beat).ToList();
@@ -10446,13 +11057,489 @@ public sealed class MainWindow : PlatformWindow
         palette.SetSelectedStyle(synced);
     }
 
+    private void SyncVividExperimentSettings(DesktopChartTab? tab = null)
+    {
+        tab ??= viewModel.ActiveTab;
+        var vivid = tab?.Session.Document.Vivid;
+        if (tab == null || vivid == null || !tab.Session.Document.IsVivid4Ksp) return;
+        vividPaletteBodyControl?.SetExperimentSettings(
+            vivid.OutOfBoundsPlacementEnabled,
+            vivid.Experimental1To20K, tab.Session.Document.KeyCount, vivid.ViewDistancePercent,
+            vivid.ViewDistanceMode == VividViewDistanceMode.Scale, editorScrollEffectsEnabled,
+            vivid.SubColumnPlacementEnabled, vivid.SubColumnStretchEnabled);
+        vividPaletteBodyControl?.SetOobTracks(vivid.OutOfBoundsPlacementEnabled
+            ? vivid.EffectiveOobTracks()
+            : []);
+        vividPaletteBodyControl?.SetSubColumnPlacementWidth(subColumnPlacementWidth);
+        vividPaletteBodyControl?.SetTrackDecalWidth(trackDecalPlacementWidth);
+        timeline.SetTrackDecalPlacementWidth(trackDecalPlacementWidth);
+        SyncVividBackgroundCoordinateRange(tab);
+    }
+
+    private void SyncVividBackgroundCoordinateRange(DesktopChartTab? tab = null)
+    {
+        tab ??= viewModel.ActiveTab;
+        var document = tab?.Session.Document;
+        if (document == null) return;
+        var keyCount = Math.Max(1, document.KeyCount);
+        var tracks = document.Vivid?.EffectiveOobTracks() ?? [];
+        var leftColumns = tracks.Where(t => t.Side < 0).Select(t => Math.Clamp(t.Position, 1, VividChartData.MaxOverflowColumnsPerSide)).DefaultIfEmpty(0).Max();
+        var rightColumns = tracks.Where(t => t.Side > 0).Select(t => Math.Clamp(t.Position, 1, VividChartData.MaxOverflowColumnsPerSide)).DefaultIfEmpty(0).Max();
+        // Normalized units: official track width = 1.0, so the background
+        // center slider spans from OOB columns on the left to OOB columns on
+        // the right (plus a 2-column margin for wide shapes).
+        var minPercent = -(leftColumns + 2.0) / keyCount * 100.0;
+        var maxPercent = (1.0 + (rightColumns + 2.0) / keyCount) * 100.0;
+        vividPaletteBodyControl?.SetBackgroundCenterRange(minPercent, maxPercent);
+    }
+
+    private void OnVividOobSettingsRequested(bool enabled)
+    {
+        var tab = viewModel.ActiveTab;
+        if (tab == null || !tab.Session.Document.IsVivid4Ksp || tab.Session.Document.Vivid == null) return;
+        if (tab.Session.IsReadOnly || !tab.Session.CanEditNotes) return;
+        var existing = tab.Session.Document.Vivid.EffectiveOobTracks().Count;
+        tab.Session.Mutate(doc =>
+        {
+            var v = doc.Vivid!;
+            v.OutOfBoundsPlacementEnabled = enabled;
+            v.OobTracksVersion = VividChartData.OobTracksCurrentVersion;
+        });
+        timeline.InvalidateVisual();
+        RefreshVividModeUi();
+        SyncVividExperimentSettings(tab);
+        viewModel.SetStatus(enabled
+            ? existing == 0
+                ? "超界放置已开启：尚未添加超界段，不会显示任何虚影轨道；请在面板填写线号范围（如 5 → 7）再点「＋添加超界段」"
+                : $"超界放置已开启：仅显示已添加的 {existing} 条超界段"
+            : "超界放置已关闭（超界音符与虚影轨道隐藏）");
+    }
+
+    private void OnVividOobTracksChanged(List<VividOobTrack> tracks)
+    {
+        var tab = viewModel.ActiveTab;
+        if (tab == null || !tab.Session.Document.IsVivid4Ksp || tab.Session.Document.Vivid == null) return;
+        if (tab.Session.IsReadOnly || !tab.Session.CanEditNotes) return;
+        var normalized = tracks.Select(t =>
+        {
+            var clone = t.Clone();
+            clone.Side = clone.Side < 0 ? -1 : 1;
+            // 1..8 is the virtual lane position (1 = nearest the regular track), not a count.
+            clone.Position = Math.Clamp(clone.Position, 1, VividChartData.MaxOverflowColumnsPerSide);
+            clone.SubColumn = Math.Clamp(clone.SubColumn, 0, 3);
+            clone.WidthQuarters = Math.Clamp(clone.WidthQuarters, 1, 4);
+            clone.EnsureMeasurePoints();
+            return clone;
+        }).Where(t => double.IsFinite(t.StartBeat) && double.IsFinite(t.EndBeat) && t.EndBeat > t.StartBeat + 1e-9).ToList();
+        tab.Session.Mutate(doc =>
+        {
+            var v = doc.Vivid!;
+            v.OutOfBoundsTracks = normalized;
+            v.OobTracksVersion = VividChartData.OobTracksCurrentVersion;
+            if (v.OutOfBoundsTracks.Count > 0) v.OutOfBoundsPlacementEnabled = true;
+        });
+        timeline.InvalidateVisual();
+        SyncVividExperimentSettings(tab);
+        viewModel.SetStatus(normalized.Count == 0
+            ? "超界轨道段：0 条（不会自动生成虚影轨道）"
+            : "超界轨道段：" + normalized.Count + " 条（" + string.Join("；", normalized.Select(t =>
+                $"{(t.Side < 0 ? "左" : "右")}第{t.Position}轨·{t.SubColumn + 1}/4·宽{t.WidthQuarters}/4 {t.StartPoint}→{t.EndPoint}")) + "）");
+    }
+
+    private void OnVividOobTrackCopyRequested(VividOobTrack copiedTrack)
+    {
+        var tab = viewModel.ActiveTab;
+        if (tab == null || !tab.Session.Document.IsVivid4Ksp) return;
+        var document = tab.Session.Document;
+        var source = copiedTrack.Clone();
+        source.Side = source.Side < 0 ? -1 : 1;
+        source.Position = Math.Clamp(source.Position, 1, VividChartData.MaxOverflowColumnsPerSide);
+        source.EnsureMeasurePoints();
+        if (source.EndBeat <= source.StartBeat + 1e-9) return;
+        copiedOobTrackForPaste = source;
+        copiedOobTrackNotesForPaste.Clear();
+        var keyCount = Math.Max(1, document.KeyCount);
+        var sourceColumn = source.ColumnFor(keyCount);
+        foreach (var note in document.Notes)
+        {
+            if (note.IsDraft || note.OverflowColumn != sourceColumn) continue;
+            var noteStart = note.Beat.Value;
+            var noteEnd = note.EndBeat?.Value ?? noteStart;
+            if (note.EndBeat.HasValue)
+            {
+                if (noteEnd < source.StartBeat - 1e-7 || noteStart >= source.EndBeat - 1e-7) continue;
+                var clippedStart = Math.Max(noteStart, source.StartBeat);
+                var clippedEnd = Math.Min(noteEnd, source.EndBeat);
+                if (clippedEnd <= clippedStart + 1e-7) continue;
+                var clone = note.Clone();
+                clone.Id = Guid.NewGuid();
+                clone.IsDraft = false;
+                clone.DraftColumn = 0;
+                clone.OverflowColumn = 0;
+                clone.Beat = BeatPosition.FromDouble(clippedStart - source.StartBeat);
+                clone.EndBeat = BeatPosition.FromDouble(clippedEnd - source.StartBeat);
+                copiedOobTrackNotesForPaste.Add(clone);
+            }
+            else
+            {
+                if (noteStart < source.StartBeat - 1e-7 || noteStart >= source.EndBeat - 1e-7) continue;
+                var clone = note.Clone();
+                clone.Id = Guid.NewGuid();
+                clone.IsDraft = false;
+                clone.DraftColumn = 0;
+                clone.OverflowColumn = 0;
+                clone.Beat = BeatPosition.FromDouble(noteStart - source.StartBeat);
+                clone.EndBeat = null;
+                copiedOobTrackNotesForPaste.Add(clone);
+            }
+        }
+    }
+
+    private void OnVividOobTrackPasteAtPlayheadRequested()
+    {
+        var tab = viewModel.ActiveTab;
+        if (tab == null || !tab.Session.Document.IsVivid4Ksp || tab.Session.Document.Vivid == null)
+        {
+            vividPaletteBodyControl?.SetOobStatus("当前谱面不是 4KSP，无法粘贴超界轨道。", true);
+            return;
+        }
+        if (tab.Session.IsReadOnly || !tab.Session.CanEditNotes)
+        {
+            vividPaletteBodyControl?.SetOobStatus("当前谱面或权限不允许粘贴超界轨道。", true);
+            return;
+        }
+        if (copiedOobTrackForPaste == null)
+        {
+            vividPaletteBodyControl?.SetOobStatus("请先点击任意超界轨道的「复制轨道」，再点击「轨道粘贴」。", true);
+            return;
+        }
+        var source = copiedOobTrackForPaste;
+        var duration = Math.Max(1.0 / 1920.0, source.EndBeat - source.StartBeat);
+        var start = Math.Max(0, timeline.CurrentBeat);
+        var target = source.Clone();
+        target.SetStartBeat(start);
+        target.SetEndBeat(start + duration);
+        var keyCount = Math.Max(1, tab.Session.Document.KeyCount);
+        var targetColumn = target.ColumnFor(keyCount);
+        var pastedIds = new List<Guid>();
+        try
+        {
+            tab.Session.Mutate(document =>
+            {
+                var vivid = document.Vivid!;
+                vivid.OutOfBoundsPlacementEnabled = true;
+                vivid.OobTracksVersion = VividChartData.OobTracksCurrentVersion;
+                var sameSegmentExists = vivid.OutOfBoundsTracks.Any(track =>
+                    track.Side == target.Side && track.Position == target.Position &&
+                    Math.Abs(track.StartBeat - target.StartBeat) < 1e-7 &&
+                    Math.Abs(track.EndBeat - target.EndBeat) < 1e-7);
+                if (!sameSegmentExists) vivid.OutOfBoundsTracks.Add(target.Clone());
+                foreach (var template in copiedOobTrackNotesForPaste)
+                {
+                    var clone = template.Clone();
+                    clone.Id = Guid.NewGuid();
+                    clone.IsDraft = false;
+                    clone.DraftColumn = 0;
+                    clone.OverflowColumn = targetColumn;
+                    clone.Lane = ((targetColumn % keyCount) + keyCount) % keyCount;
+                    clone.Beat = BeatPosition.FromDouble(clone.Beat.Value + start);
+                    if (clone.EndBeat.HasValue)
+                        clone.EndBeat = BeatPosition.FromDouble(clone.EndBeat.Value.Value + start);
+                    document.Notes.Add(clone);
+                    pastedIds.Add(clone.Id);
+                }
+            });
+        }
+        catch (Exception exception)
+        {
+            vividPaletteBodyControl?.SetOobStatus($"粘贴超界轨道失败：{exception.Message}", true);
+            viewModel.SetStatus($"粘贴超界轨道失败：{exception.Message}");
+            return;
+        }
+        timeline.InvalidateVisual();
+        SyncVividExperimentSettings(tab);
+        var message = $"已在红线拍 {target.StartPoint} 粘贴到{(target.Side < 0 ? "左侧" : "右侧")}第{target.Position}轨：{target.StartPoint} → {target.EndPoint}（{pastedIds.Count} 个 Note/装饰）";
+        vividPaletteBodyControl?.SetOobStatus(message, false);
+        viewModel.SetStatus(message);
+    }
+
+    private void OnVividViewDistanceRequested(int percent)
+    {
+        var tab = viewModel.ActiveTab;
+        if (tab == null || !tab.Session.Document.IsVivid4Ksp || tab.Session.Document.Vivid == null) return;
+        percent = Math.Clamp(percent, -200, 200);
+        tab.Session.Mutate(doc => doc.Vivid!.ViewDistancePercent = percent);
+        timeline.NotifyViewDistanceChanged();
+        var mode = tab.Session.Document.Vivid!.ViewDistanceMode;
+        viewModel.SetStatus(mode == VividViewDistanceMode.Scale
+            ? $"视距大小：{percent:+0;-0;0}%（旧版：整体缩放轨道宽度）"
+            : $"视距大小：{percent:+0;-0;0}%（视角升高+拉远：正值远端拍距压缩、轨道向上收窄、Note 远处变小；负值靠近放大）");
+    }
+
+    private void OnVividViewDistanceModeRequested(bool legacyScale)
+    {
+        var tab = viewModel.ActiveTab;
+        if (tab == null || !tab.Session.Document.IsVivid4Ksp || tab.Session.Document.Vivid == null) return;
+        tab.Session.Mutate(doc => doc.Vivid!.ViewDistanceMode = legacyScale
+            ? VividViewDistanceMode.Scale
+            : VividViewDistanceMode.Perspective);
+        timeline.NotifyViewDistanceChanged();
+        SyncVividExperimentSettings(tab);
+        viewModel.SetStatus(legacyScale
+            ? "视距模式：旧版整体缩放轨道（可选）"
+            : "视距模式：视角升高+拉远的透视（默认；远端拍距压缩、轨道向上收窄、Note 远处变小）");
+    }
+
+    private void OnEditorScrollEffectsToggleRequested(bool enabled)
+    {
+        SetEditorScrollEffectsEnabled(enabled, persist: true);
+    }
+
+    private void SetEditorScrollEffectsEnabled(bool enabled, bool persist)
+    {
+        editorScrollEffectsEnabled = enabled;
+        if (persist) EditorScrollEffectSettings.Save(enabled);
+        if (editorScrollEffectsBox.IsChecked != enabled)
+        {
+            var wasSuppressed = suppressEditorViewControls;
+            suppressEditorViewControls = true;
+            try { editorScrollEffectsBox.IsChecked = enabled; }
+            finally { suppressEditorViewControls = wasSuppressed; }
+        }
+        timeline.SetEditorScrollEffectsEnabled(enabled);
+        var tab = viewModel.ActiveTab;
+        if (tab != null && tab.Session.Document.IsVivid4Ksp)
+            SyncVividExperimentSettings(tab);
+        viewModel.SetStatus(enabled
+            ? "已开启编辑器内 SV / VSM 效果：原生 timing Scroll/Jump 与 4KSP VSM scrollspeed/velocity 按滚动坐标在编辑页预览"
+            : "已关闭编辑器内 SV / VSM 效果：编辑页恢复线性时间轴");
+    }
+
+    private void OnSubColumnPlacementRequested(bool enabled)
+    {
+        var tab = viewModel.ActiveTab;
+        if (tab == null || !tab.Session.Document.IsVivid4Ksp || tab.Session.Document.Vivid == null) return;
+        if (tab.Session.IsReadOnly || !tab.Session.CanEditNotes) return;
+        tab.Session.Mutate(doc => doc.Vivid!.SubColumnPlacementEnabled = enabled);
+        timeline.SetSubColumnPlacementEnabled(enabled);
+        SyncVividExperimentSettings(tab);
+        viewModel.SetStatus(enabled
+            ? "实验 16 轨放置已开启：每条轨道分为 4 个放置槽；只能用于 Luma 内预览/自动游玩，不能导出 MalodyV 包"
+            : "实验 16 轨放置已关闭：恢复 4 轨放置");
+    }
+
+    private void OnSubColumnStretchRequested(bool enabled)
+    {
+        var tab = viewModel.ActiveTab;
+        if (tab == null || !tab.Session.Document.IsVivid4Ksp || tab.Session.Document.Vivid == null) return;
+        if (tab.Session.IsReadOnly || !tab.Session.CanEditNotes) return;
+        tab.Session.Mutate(doc => doc.Vivid!.SubColumnStretchEnabled = enabled);
+        timeline.SetSubColumnStretchEnabled(enabled);
+        SyncVividExperimentSettings(tab);
+        viewModel.SetStatus(enabled
+            ? "16 轨横向拉伸已开启：选中 Note 后在轨道面板输入 1-16 子轨宽度并应用"
+            : "16 轨横向拉伸已关闭");
+    }
+
+    private async void OnQuickFontImportRequested(string? directPath)
+    {
+        try
+        {
+            var path = directPath?.Trim().Trim('"');
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                viewModel.SetStatus("正在打开字体文件选择器…");
+                var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+                {
+                    Title = "导入自定义字体（.ttf / .otf）",
+                    AllowMultiple = false,
+                    FileTypeFilter =
+                    [
+                        new FilePickerFileType("TrueType / OpenType 字体") { Patterns = ["*.ttf", "*.otf"] }
+                    ]
+                });
+                if (files.Count == 0) return;
+                path = files[0].TryGetLocalPath();
+            }
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                viewModel.SetStatus("无法读取所选字体文件路径。");
+                return;
+            }
+            var entry = CustomFontRegistry.Import(path);
+            if (entry is null)
+            {
+                viewModel.SetStatus("字体导入失败：请选择有效的 .ttf 或 .otf 字体文件。");
+                return;
+            }
+            vividPaletteBodyControl?.AddImportedFont(entry);
+            viewModel.SetStatus($"已导入并保存自定义字体：{entry.FamilyName} · 覆盖：{entry.Coverage}");
+        }
+        catch (Exception ex)
+        {
+            viewModel.SetStatus($"字体导入失败：{ex.Message}");
+        }
+    }
+
+    private async void OnQuickMediaImportRequested(string? directPath)
+    {
+        try
+        {
+            var path = directPath?.Trim().Trim('"');
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+                {
+                    Title = "导入多媒体装饰（图片 / GIF）",
+                    AllowMultiple = false,
+                    FileTypeFilter =
+                    [
+                        new FilePickerFileType("图片 / GIF") { Patterns = ["*.png", "*.jpg", "*.jpeg", "*.bmp", "*.gif", "*.webp", "*.tif", "*.tiff", "*.ico"] },
+                        new FilePickerFileType("所有文件") { Patterns = ["*"] }
+                    ]
+                });
+                if (files.Count == 0) return;
+                path = files[0].TryGetLocalPath();
+            }
+            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+            {
+                viewModel.SetStatus("图片导入失败：文件不存在或路径无效。");
+                return;
+            }
+            var bytes = File.ReadAllBytes(path);
+            if (bytes.Length == 0)
+            {
+                viewModel.SetStatus("图片导入失败：文件为空。");
+                return;
+            }
+            var base64 = Convert.ToBase64String(bytes);
+            var media = VividMediaCache.Get(base64);
+            if (media == null)
+            {
+                viewModel.SetStatus("图片导入失败：无法解码该格式的图片/GIF。");
+                return;
+            }
+            var fileName = Path.GetFileName(path);
+            vividPaletteBodyControl?.SetImportedMedia(fileName, base64);
+            viewModel.SetStatus($"已导入多媒体装饰：{fileName}（{(media.IsAnimated ? "GIF 动画" : "图片")}）");
+        }
+        catch (Exception ex)
+        {
+            viewModel.SetStatus($"图片导入失败：{ex.Message}");
+        }
+    }
+
+    private void OnQuickDecorationPreviewRequested(QuickDecorationPreset preset)
+    {
+        if (viewModel.ActiveTab == null) return;
+        timeline.BeginQuickDecorationPreview(preset.Kind, preset.Style, preset.Glyph, preset.Scale,
+            preset.Ordered, preset.Straight, preset.ScaleX, preset.ScaleY, preset.WidthLanes, preset.HeightBeats,
+            preset.WidthOrdered, preset.FontFamily,
+            preset.MediaData, preset.MediaName, preset.MediaTint, preset.MediaTintStrength,
+            preset.Rotation, preset.GlyphMode);
+        timeline.Focus();
+    }
+
+    private void OnQuickDecorationOptionsChanged(QuickDecorationPreset preset)
+    {
+        if (!timeline.IsQuickDecorationPreviewActive || viewModel.ActiveTab == null) return;
+        timeline.UpdateQuickDecorationPreview(preset.Kind, preset.Style, preset.Glyph, preset.Scale,
+            preset.Ordered, preset.Straight, preset.ScaleX, preset.ScaleY, preset.WidthLanes, preset.HeightBeats,
+            preset.WidthOrdered, preset.FontFamily,
+            preset.MediaData, preset.MediaName, preset.MediaTint, preset.MediaTintStrength,
+            preset.Rotation, preset.GlyphMode);
+    }
+
+    private void OnTrackDecalWidthRequested(int width)
+    {
+        width = Math.Clamp(width, 1, 16);
+        // One shared placement-width value for both 16-track notes and
+        // mask/tint decorations; either control keeps the other in sync.
+        subColumnPlacementWidth = width;
+        trackDecalPlacementWidth = width;
+        timeline.SetSubColumnPlacementWidth(width);
+        timeline.SetTrackDecalPlacementWidth(width);
+        vividPaletteBodyControl?.SetSubColumnPlacementWidth(width);
+        vividPaletteBodyControl?.SetTrackDecalWidth(width);
+        viewModel.SetStatus(
+            $"放置宽度已设为 {width}/4 轨（{width / 4.0:0.##} 轨，1–16 数字单位）；无需选中，下一次放置直接生效");
+    }
+
+    private void OnSubColumnWidthRequested(int width, bool applyToSelection)
+    {
+        var tab = viewModel.ActiveTab;
+        if (width is < 1 or > 16) return;
+        // Changing the width is always a placement-brush change; it must work
+        // without any selected Note, and it never needs a second confirmation.
+        subColumnPlacementWidth = width;
+        trackDecalPlacementWidth = width;
+        timeline.SetSubColumnPlacementWidth(width);
+        timeline.SetTrackDecalPlacementWidth(width);
+        vividPaletteBodyControl?.SetSubColumnPlacementWidth(width);
+        vividPaletteBodyControl?.SetTrackDecalWidth(width);
+        if (tab == null || !tab.Session.Document.IsVivid4Ksp || tab.Session.Document.Vivid == null)
+        {
+            viewModel.SetStatus($"当前放置子轨宽度：{width}/16");
+            return;
+        }
+        if (!applyToSelection)
+        {
+            viewModel.SetStatus(
+                $"当前放置宽度已设为 {width}/16（单位 1/4 轨）；无需选中，下一次放置会直接按此宽度横向拉伸" +
+                (width > 1 ? "；已有/新放置的宽 Note 不依赖「16轨放置」开关显示" : ""));
+            return;
+        }
+        if (tab.Session.IsReadOnly || !tab.Session.CanEditNotes) return;
+        var count = 0;
+        tab.Session.Mutate(doc =>
+        {
+            foreach (var note in doc.Notes.Where(note => tab.Session.Selection.Contains(note.Id) && !note.IsDraft))
+            {
+                note.VividSubWidth = width;
+                if (note.VividSubColumn < 0)
+                    note.VividSubColumn = note.VividType is 30 or 31 ? 0 : 1;
+                count++;
+            }
+        });
+        timeline.InvalidateVisual();
+        viewModel.SetStatus(count > 0
+            ? $"已将子轨宽度 {width}/16 应用到 {count} 个选中 Note"
+            : $"当前放置子轨宽度为 {width}/16；当前没有选中 Note，可直接放置");
+    }
+
+    private void OnVividWideKeySettingsRequested(bool enabled, int keyCount)
+    {
+        var tab = viewModel.ActiveTab;
+        if (tab == null || !tab.Session.Document.IsVivid4Ksp || tab.Session.Document.Vivid == null) return;
+        if (tab.Session.IsReadOnly || !tab.Session.CanEditNotes) return;
+        tab.Session.Mutate(doc =>
+        {
+            var v = doc.Vivid!;
+            v.Experimental1To20K = enabled;
+            doc.KeyCount = enabled ? Math.Clamp(keyCount, 1, 20) : 4;
+        });
+        timeline.InvalidateVisual();
+        viewModel.SetStatus(enabled
+            ? $"4KSP 1-20K 实验适配已开启：当前 {tab.Session.Document.KeyCount}K"
+            : "4KSP 1-20K 实验适配已关闭：恢复 4K");
+    }
+
     private void OnVividStyleRequested(VividNoteStyle requested, bool convertSelection)
     {
         var tab = viewModel.ActiveTab;
         if (tab == null || !tab.Session.Document.IsVivid4Ksp) return;
         var style = requested.Normalized();
         var oldStyle = timeline.VividPlacementStyle.Normalized();
+        if (style.Kind == 10) SyncVividBackgroundCoordinateRange(tab);
         timeline.VividPlacementStyle = style;
+        if (!convertSelection && style.Kind is 30 or 31 &&
+            timeline.Tool == TimelineTool.Select &&
+            !tab.Session.IsReadOnly && tab.Session.CanEditNotes)
+        {
+            // Selecting a track mask/tint brush is enough to start clicking or
+            // dragging on the track; no extra tool switch should be required.
+            SetTimelineToolFromShortcut(TimelineTool.Tap);
+        }
         if (!convertSelection && style.Kind == 10 && oldStyle.BgNode != style.BgNode &&
             tab.Session.Selection.Count > 0)
         {
@@ -10477,6 +11564,19 @@ public sealed class MainWindow : PlatformWindow
             viewModel.SetStatus(style.SideColor
                 ? "已开启所有单键的左右染色（全局：已放置与之后放置的单键都会生效）"
                 : "已关闭所有单键的左右染色（全局）");
+        }
+        if (!convertSelection && style.Kind is 30 or 31 &&
+            oldStyle.Kind == style.Kind && oldStyle.PlaySound != style.PlaySound &&
+            tab.Session.CanEditNotes && !tab.Session.IsReadOnly)
+        {
+            // Mirror the background-decoration global Key-sound switch: toggling
+            // it updates every mask/tint decoration (and future placements).
+            tab.Session.Mutate(document =>
+            {
+                foreach (var note in document.Notes.Where(note => !note.IsDraft &&
+                             note.VividType is 30 or 31))
+                    note.VividPlaySound = style.PlaySound;
+            });
         }
         if (!convertSelection && style.Kind == 10 && tab.Session.Selection.Count > 0 &&
             tab.Session.CanEditNotes && !tab.Session.IsReadOnly &&
@@ -10535,6 +11635,50 @@ public sealed class MainWindow : PlatformWindow
                 ? "已开启所有背景装饰的 Key 音"
                 : "已关闭所有背景装饰的 Key 音（含已放置的背景）");
         }
+        if (!convertSelection && style.Kind is 20 or 21 or 22 or 23 &&
+            tab.Session.Selection.Count > 0 && tab.Session.CanEditNotes && !tab.Session.IsReadOnly)
+        {
+            // Live edits for selected SDVX notes (colour / key sound / effect /
+            // width / placement flags) — no "转换选中" click needed.
+            var ids = tab.Session.Selection.ToArray();
+            var kind = style.Kind;
+            tab.Session.Mutate(document =>
+            {
+                var keySoundChanged = oldStyle.PlaySound != style.PlaySound;
+                foreach (var note in document.Notes.Where(n => ids.Contains(n.Id) && !n.IsDraft &&
+                             (n.VividType == kind || (keySoundChanged && n.VividType is 20 or 21 or 22 or 23))))
+                {
+                    note.VividPlaySound = style.PlaySound;
+                    if (note.VividType != kind) continue;
+                    note.VividColor = style.Color;
+                    note.SdvxEffect = style.SdvxEffect;
+                    note.SdvxEffectMask = style.EffectiveSdvxEffectMask;
+                    note.SdvxEffectStrength = style.SdvxEffectStrength;
+                    note.SdvxOpacity = style.SdvxOpacity;
+                    if (kind is 20 or 22)
+                    {
+                        note.SdvxFreePlacement = style.SdvxFreePlacement;
+                        note.SdvxOutOfBounds = style.SdvxOutOfBounds;
+                        note.SdvxSeamless = style.SdvxSeamless;
+                        note.SdvxWidthLanes = style.SdvxWidthLanes;
+                        note.BgStartWidth = style.SdvxWidthLanes / 4.0;
+                        note.BgEndWidth = style.SdvxWidthLanes / 4.0;
+                        note.BgFreeBounds = style.SdvxOutOfBounds;
+                        note.SdvxCurveType = style.SdvxCurveType;
+                    }
+                    else if (kind == 23)
+                    {
+                        note.SdvxWidthLanes = style.SdvxWidthLanes;
+                        note.BgStartX = double.IsFinite(note.BgStartX) ? Math.Clamp(note.BgStartX, 0, 1) : 0.5;
+                        note.BgEndX = note.BgStartX;
+                        note.BgStartWidth = style.SdvxWidthLanes / 4.0;
+                        note.BgEndWidth = style.SdvxWidthLanes / 4.0;
+                        note.Lane = Math.Clamp((int)Math.Floor(note.BgStartX * 4), 0, 3);
+                    }
+                }
+            });
+            LumaChart.Avalonia.Audio.SdvxEffectRuntimeState.SetChart(tab.Session.Document);
+        }
         if (convertSelection)
         {
             ApplyVividStyleToSelection(style);
@@ -10548,9 +11692,22 @@ public sealed class MainWindow : PlatformWindow
                 timeline.VividPlacementStyle = style;
                 vividPaletteBodyControl?.SetSelectedStyle(style);
             }
-            viewModel.SetStatus($"4KSP 当前画笔已设为：{style.Label} · note宽 {style.Width}；用单键/长键工具放置");
+            viewModel.SetStatus($"4KSP 当前画笔已设为：{style.Label} · note宽 {style.Width}；在空白时间轴直接拖动放置");
+        }
+        if (!convertSelection && timeline.IsQuickDecorationPreviewActive &&
+            vividPaletteBodyControl?.CurrentQuickDecorationPreset is { } quickPreset)
+        {
+            // Colour/shape changes made in the main palette must refresh an active
+            // quick-decoration ghost immediately, not only after "预览放置" again.
+            timeline.UpdateQuickDecorationPreview(quickPreset.Kind, quickPreset.Style, quickPreset.Glyph,
+                quickPreset.Scale, quickPreset.Ordered, quickPreset.Straight,
+                quickPreset.ScaleX, quickPreset.ScaleY, quickPreset.WidthLanes, quickPreset.HeightBeats,
+                quickPreset.WidthOrdered, quickPreset.FontFamily,
+                quickPreset.MediaData, quickPreset.MediaName, quickPreset.MediaTint, quickPreset.MediaTintStrength,
+                quickPreset.Rotation, quickPreset.GlyphMode);
         }
         RefreshVividModeUi();
+        timeline.InvalidateVisual();
     }
 
     private void ApplyVividBackgroundShapePreset(double startX, double endX, double startWidth, double endWidth, int before, int after)
@@ -10575,19 +11732,245 @@ public sealed class MainWindow : PlatformWindow
             {
                 var firstBeat = note.Beat.Value;
                 var lastBeat = (note.EndBeat ?? note.Beat).Value;
+                // Shape presets are authored around the regular track center
+                // (0.5). On an overflow column keep the decoration anchored to
+                // its current center instead of teleporting it onto the regular
+                // track, so its chosen shape is retained inside the OOB column.
+                var centerOffset = 0.0;
+                if (note.OverflowColumn != 0 || note.BgFreeBounds)
+                {
+                    var currentCenter = (double.IsFinite(note.BgStartX) ? note.BgStartX : 0.5) * 0.5 +
+                                        (double.IsFinite(note.BgEndX) ? note.BgEndX : note.BgStartX) * 0.5;
+                    if (note.OverflowColumn != 0 && !double.IsFinite(note.BgStartX))
+                        currentCenter = (note.OverflowColumn + 0.5) / Math.Max(1, document.KeyCount);
+                    centerOffset = note.OverflowColumn != 0 ? currentCenter - 0.5 : 0;
+                }
+                var shiftedStartX = startX + centerOffset;
+                var shiftedEndX = endX + centerOffset;
                 note.BgNodes =
                 [
-                    new VividBgNode { Beat = firstBeat, X = startX, Width = startWidth, CurveAfter = before },
-                    new VividBgNode { Beat = lastBeat, X = endX, Width = endWidth, CurveAfter = after }
+                    new VividBgNode { Beat = firstBeat, X = shiftedStartX, Width = startWidth, CurveAfter = before },
+                    new VividBgNode { Beat = lastBeat, X = shiftedEndX, Width = endWidth, CurveAfter = after }
                 ];
-                note.BgStartX = startX; note.BgEndX = endX;
+                note.BgStartX = shiftedStartX; note.BgEndX = shiftedEndX;
                 note.BgStartWidth = startWidth; note.BgEndWidth = endWidth;
                 note.BgCurveBefore = before; note.BgCurveAfter = after;
+                note.BgFreeBounds = note.BgFreeBounds || note.OverflowColumn != 0;
             }
         });
         viewModel.SetStatus("已应用背景形状预设（可按 Ctrl+Z 撤销）");
         RefreshVividModeUi();
+        SyncVividPaletteFromBackgroundSelection();
         timeline.InvalidateVisual();
+    }
+
+    /// <summary>
+    /// Placement anchor/width for a background decoration: OOB decorations
+    /// return to their own virtual lane; regular decorations return to their
+    /// lane span. Used by "恢复放置点" and the OOB-safe "恢复原始".
+    /// </summary>
+    private static (double CenterX, double Width) ResolveVividBackgroundPlacement(ChartNote note, int keyCount)
+    {
+        keyCount = Math.Max(1, keyCount);
+        if (note.OverflowColumn != 0)
+            return ((note.OverflowColumn + 0.5) / keyCount, 1.0 / keyCount);
+        var style = VividNoteStyle.FromNote(note);
+        var span = Math.Clamp(style.Width, 1, Math.Max(1, keyCount));
+        return ((Math.Clamp(note.Lane, 0, Math.Max(0, keyCount - 1)) + span / 2.0) / keyCount, span / (double)keyCount);
+    }
+
+    private static void SetVividBackgroundNodesUniform(ChartNote note, double centerX, double width, bool resetCurves)
+    {
+        if (note.BgNodes is not { Count: >= 2 })
+        {
+            var fallbackCenter = double.IsFinite(note.BgStartX) ? note.BgStartX : centerX;
+            var fallbackWidth = double.IsFinite(note.BgStartWidth) ? note.BgStartWidth : width;
+            note.BgNodes =
+            [
+                new VividBgNode { Beat = note.Beat.Value, X = fallbackCenter, Width = fallbackWidth, CurveAfter = note.BgCurveBefore },
+                new VividBgNode { Beat = (note.EndBeat ?? note.Beat).Value, X = double.IsFinite(note.BgEndX) ? note.BgEndX : fallbackCenter, Width = double.IsFinite(note.BgEndWidth) ? note.BgEndWidth : fallbackWidth, CurveAfter = note.BgCurveAfter }
+            ];
+        }
+        var nodes = note.BgNodes.OrderBy(n => n.Beat).ToList();
+        foreach (var node in nodes)
+        {
+            node.X = centerX;
+            node.Width = width;
+            if (resetCurves) node.CurveAfter = 0;
+        }
+        note.BgNodes = nodes;
+        note.BgStartX = nodes[0].X;
+        note.BgEndX = nodes[^1].X;
+        note.BgStartWidth = nodes[0].Width;
+        note.BgEndWidth = nodes[^1].Width;
+        note.BgCurveBefore = nodes[0].CurveAfter;
+        note.BgCurveAfter = nodes[^1].CurveAfter;
+        note.BgFreeBounds = note.BgFreeBounds || note.OverflowColumn != 0;
+    }
+
+    private void RestoreSelectedVividBackgroundPlacement()
+    {
+        var tab = viewModel.ActiveTab;
+        if (tab == null || !tab.Session.Document.IsVivid4Ksp) return;
+        var session = tab.Session;
+        if (session.IsReadOnly || !session.CanEditNotes)
+        {
+            viewModel.SetStatus("当前谱面或权限不允许修改背景装饰。");
+            return;
+        }
+        var ids = session.Selection
+            .Where(id => session.Document.Notes.Any(n => n.Id == id && !n.IsDraft && n.VividBackground))
+            .ToArray();
+        if (ids.Length == 0)
+        {
+            viewModel.SetStatus("请先选中一个或多个背景装饰，再点「恢复放置点」。");
+            return;
+        }
+        session.Mutate(document =>
+        {
+            var keyCount = Math.Max(1, document.KeyCount);
+            foreach (var note in document.Notes.Where(n => ids.Contains(n.Id) && !n.IsDraft && n.VividBackground))
+            {
+                var (centerX, width) = ResolveVividBackgroundPlacement(note, keyCount);
+                SetVividBackgroundNodesUniform(note, centerX, width, resetCurves: false);
+            }
+        });
+        RefreshVividModeUi();
+        SyncVividPaletteFromBackgroundSelection();
+        timeline.InvalidateVisual();
+        viewModel.SetStatus(ids.Length == 1
+            ? "已将背景装饰恢复到放置点（所在虚影列/原轨位置与列宽；曲线保留）。"
+            : $"已将 {ids.Length} 个背景装饰恢复到各自放置点（曲线保留）。");
+    }
+
+    private void ResetSelectedVividBackgroundOriginal()
+    {
+        var tab = viewModel.ActiveTab;
+        if (tab == null || !tab.Session.Document.IsVivid4Ksp) return;
+        var session = tab.Session;
+        if (session.IsReadOnly || !session.CanEditNotes)
+        {
+            viewModel.SetStatus("当前谱面或权限不允许修改背景装饰。");
+            return;
+        }
+        var ids = session.Selection
+            .Where(id => session.Document.Notes.Any(n => n.Id == id && !n.IsDraft && n.VividBackground))
+            .ToArray();
+        if (ids.Length == 0)
+        {
+            var resetStyle = timeline.VividPlacementStyle with
+            {
+                Kind = 10, BgCenterX = 0.5, BgWidth = 0.25, BgBeforeCurve = 0, BgAfterCurve = 0
+            };
+            timeline.VividPlacementStyle = resetStyle.Normalized();
+            vividPaletteBodyControl?.SetSelectedStyle(timeline.VividPlacementStyle);
+            viewModel.SetStatus("未选中背景装饰：已恢复当前背景画笔的原始中心/宽度/曲线设置。");
+            timeline.InvalidateVisual();
+            return;
+        }
+        session.Mutate(document =>
+        {
+            var keyCount = Math.Max(1, document.KeyCount);
+            foreach (var note in document.Notes.Where(n => ids.Contains(n.Id) && !n.IsDraft && n.VividBackground))
+            {
+                if (note.OverflowColumn != 0)
+                {
+                    // OOB decorations keep their virtual-lane anchor; only width
+                    // and curves return to defaults. Never jump to track center 0.5.
+                    var (placementCenter, placementWidth) = ResolveVividBackgroundPlacement(note, keyCount);
+                    SetVividBackgroundNodesUniform(note, placementCenter, placementWidth, resetCurves: true);
+                }
+                else
+                {
+                    SetVividBackgroundNodesUniform(note, 0.5, 0.25, resetCurves: true);
+                }
+            }
+        });
+        RefreshVividModeUi();
+        SyncVividPaletteFromBackgroundSelection();
+        timeline.InvalidateVisual();
+        viewModel.SetStatus(ids.Length == 1
+            ? "已恢复背景装饰原始宽度/曲线；超界背景保持在自己的虚影列，不会移动到主轨中间。"
+            : $"已恢复 {ids.Length} 个背景装饰的原始宽度/曲线（超界背景仍在各自虚影列）。");
+    }
+
+    private void OnVividNoteOverallWidthRequested(int requestedWidth)
+    {
+        var tab = viewModel.ActiveTab;
+        if (tab == null || !tab.Session.Document.IsVivid4Ksp) return;
+        var width = Math.Clamp(requestedWidth, 1, 4);
+        var session = tab.Session;
+        var keyCount = Math.Max(1, session.Document.KeyCount);
+        var style = timeline.VividPlacementStyle with { Width = width };
+        if (style.Kind is 20 or 22 or 23) style = style with { SdvxWidthLanes = width };
+        if (style.Kind == 10) style = style with { BgWidth = width / (double)keyCount };
+        timeline.VividPlacementStyle = style.Normalized();
+        vividPaletteBodyControl?.SetSelectedStyle(timeline.VividPlacementStyle);
+        if (session.IsReadOnly || !session.CanEditNotes)
+        {
+            viewModel.SetStatus("当前谱面或权限不允许修改 Note 宽度。");
+            return;
+        }
+        var ids = session.Selection.ToArray();
+        if (ids.Length == 0)
+        {
+            viewModel.SetStatus($"当前画笔整体宽度已设为 {width} 轨；选中 Note 后再点「应用到选中」可批量修改。");
+            timeline.InvalidateVisual();
+            return;
+        }
+        session.Mutate(document =>
+        {
+            var kc = Math.Max(1, document.KeyCount);
+            foreach (var note in document.Notes.Where(n => ids.Contains(n.Id) && !n.IsDraft))
+            {
+                var kind = VividNoteStyle.FromNote(note).Kind;
+                if (kind == 10)
+                {
+                    // Background decoration: change every node's width uniformly
+                    // around its own center; preserve center X and curves.
+                    note.VividWidth = width;
+                    if (note.BgNodes is not { Count: >= 2 })
+                    {
+                        var center = double.IsFinite(note.BgStartX) ? note.BgStartX : (note.OverflowColumn != 0 ? (note.OverflowColumn + 0.5) / kc : 0.5);
+                        note.BgNodes =
+                        [
+                            new VividBgNode { Beat = note.Beat.Value, X = center, Width = double.IsFinite(note.BgStartWidth) ? note.BgStartWidth : width / (double)kc, CurveAfter = note.BgCurveBefore },
+                            new VividBgNode { Beat = (note.EndBeat ?? note.Beat).Value, X = double.IsFinite(note.BgEndX) ? note.BgEndX : center, Width = double.IsFinite(note.BgEndWidth) ? note.BgEndWidth : width / (double)kc, CurveAfter = note.BgCurveAfter }
+                        ];
+                    }
+                    var nodes = note.BgNodes.OrderBy(n => n.Beat).ToList();
+                    var nodeWidth = width / (double)kc;
+                    foreach (var node in nodes) node.Width = nodeWidth;
+                    note.BgNodes = nodes;
+                    note.BgStartWidth = nodes[0].Width;
+                    note.BgEndWidth = nodes[^1].Width;
+                    note.BgFreeBounds = note.BgFreeBounds || note.OverflowColumn != 0;
+                }
+                else if (kind is 20 or 22 or 23)
+                {
+                    note.SdvxWidthLanes = width;
+                    if (kind == 23)
+                    {
+                        note.BgStartWidth = width / (double)kc;
+                        note.BgEndWidth = width / (double)kc;
+                    }
+                }
+                else if (kind == 21)
+                {
+                    note.VividWidth = 2;
+                }
+                else
+                {
+                    note.VividWidth = width;
+                    if (note.OverflowColumn == 0)
+                        note.Lane = Math.Clamp(note.Lane, 0, Math.Max(0, kc - width));
+                }
+            }
+        });
+        RefreshVividModeUi();
+        SyncVividPaletteFromBackgroundSelection();
+        timeline.InvalidateVisual();
+        viewModel.SetStatus($"已将 {ids.Length} 个选中 Note 的整体宽度设为 {width} 轨（背景装饰同步调整全部节点宽度）。");
     }
 
     private void ApplyVividStyleToSelection(VividNoteStyle requestedStyle)
@@ -10632,6 +12015,48 @@ public sealed class MainWindow : PlatformWindow
                 note.VividShowExLabel = style.ShowExLabel;
                 note.VividAngle = 0;
                 note.VividCurve = 0;
+                note.SdvxFreePlacement = style.SdvxFreePlacement;
+                note.SdvxOutOfBounds = style.SdvxOutOfBounds;
+                note.SdvxSeamless = style.SdvxSeamless;
+                note.SdvxEffect = style.Kind is 20 or 21 or 22 ? style.SdvxEffect : 0;
+                note.SdvxEffectStrength = style.Kind is 20 or 21 or 22 ? style.SdvxEffectStrength : 100;
+                note.SdvxEffectMask = style.Kind is 20 or 21 or 22 ? style.EffectiveSdvxEffectMask : 0;
+                note.SdvxWidthLanes = style.Kind is 20 or 22 ? style.SdvxWidthLanes : style.Kind == 21 ? 2 : style.Kind == 23 ? style.SdvxWidthLanes : 0.5;
+                note.SdvxOpacity = style.Kind is 20 or 21 or 22 or 23 ? style.SdvxOpacity : 50;
+                note.SdvxCurveType = style.Kind == 22 ? style.SdvxCurveType : "B";
+                if (style.Kind is 20 or 22)
+                {
+                    if (!double.IsFinite(note.BgStartX)) note.BgStartX = 0.5;
+                    if (!double.IsFinite(note.BgEndX)) note.BgEndX = note.BgStartX;
+                    note.BgStartWidth = style.SdvxWidthLanes / 4.0;
+                    note.BgEndWidth = style.SdvxWidthLanes / 4.0;
+                    note.BgCurveBefore = 0;
+                    note.BgCurveAfter = 0;
+                    note.BgFreeBounds = style.SdvxOutOfBounds;
+                    note.BgNodes = null;
+                }
+                else if (style.Kind == 21)
+                {
+                    note.VividWidth = 2;
+                    note.Lane = note.Lane >= 2 ? 2 : 0;
+                    note.SdvxFreePlacement = false;
+                    note.SdvxOutOfBounds = false;
+                    note.SdvxSeamless = false;
+                }
+                else if (style.Kind == 23)
+                {
+                    if (!double.IsFinite(note.BgStartX)) note.BgStartX = 0.5;
+                    note.BgStartX = Math.Clamp(note.BgStartX, 0, 1);
+                    note.BgEndX = note.BgStartX;
+                    note.BgStartWidth = style.SdvxWidthLanes / 4.0;
+                    note.BgEndWidth = style.SdvxWidthLanes / 4.0;
+                    note.BgFreeBounds = false;
+                    note.BgNodes = null;
+                    note.Lane = Math.Clamp((int)Math.Floor(note.BgStartX * 4), 0, 3);
+                    note.SdvxFreePlacement = true;
+                    note.SdvxOutOfBounds = false;
+                    note.SdvxSeamless = false;
+                }
                 if (style.Kind == 10)
                 {
                     note.BgFreeBounds = style.BgFreeBounds;
@@ -10659,11 +12084,19 @@ public sealed class MainWindow : PlatformWindow
                             note.Beat,
                             new RelativeBeatMove(1, Math.Clamp(session.SnapDivision, 1, 1920)));
                 }
-                else
+                else if (style.Kind == 20)
+                {
+                    if (!note.EndBeat.HasValue)
+                        note.EndBeat = BasicChartEditingService.ApplyRelativeMove(
+                            note.Beat,
+                            new RelativeBeatMove(1, Math.Clamp(session.SnapDivision, 1, 1920)));
+                }
+                else if (style.Kind != 21)
                 {
                     note.EndBeat = null;
                 }
                 note.Lane = Math.Clamp(note.Lane, 0, 4 - style.Width);
+                if (style.Kind == 21) note.Lane = note.Lane >= 2 ? 2 : 0;
             }
         });
         if (session.ChangeSerial != before)
@@ -10743,6 +12176,14 @@ public sealed class MainWindow : PlatformWindow
         if (!tab.Session.Document.IsVivid4Ksp)
         {
             viewModel.SetStatus("当前谱面不是 4KSP 模式：请先点击“转为 4KSP”。");
+            return;
+        }
+        if (tab.Session.Document.Vivid?.SubColumnPlacementEnabled == true ||
+            tab.Session.Document.Notes.Any(note => note.VividSubColumn >= 0 || note.VividSubWidth > 0) ||
+            tab.Session.Document.Vivid?.SubColumnStretchEnabled == true ||
+            tab.Session.Document.Notes.Any(note => note.VividType is 30 or 31))
+        {
+            viewModel.SetStatus("该谱面使用了实验性 16 轨（1/4 轨）放置，不能导出 MalodyV；请关闭实验并清除子轨位置后再导出。");
             return;
         }
         if (!TryApplyPendingMetadataEditor(tab, enforceCommunityRules: false)) return;
@@ -11472,6 +12913,8 @@ public sealed class MainWindow : PlatformWindow
             out _,
             filledIcon);
         AutomationProperties.SetAutomationId(button, $"Editor.QuickTool.{tool}");
+        if (tool is TimelineTool.RmFlickLeft or TimelineTool.RmFlickRight or TimelineTool.RmSlide)
+            button.IsVisible = false;
         quickTimelineToolButtons.Add(tool, button);
         RegisterQuickShortcutButton(
             tool switch
@@ -12444,6 +13887,34 @@ public sealed class MainWindow : PlatformWindow
         AutomationProperties.SetHelpText(
             settingsQuickRangeCopyBox,
             $"QuickRangeCopy={editorViewSettings.QuickRangeCopy}; 开启后接管复制快捷键");
+        hideMeasureNumberRailBox.Content = "隐藏小节刻度线";
+        hideMeasureNumberRailBox.FontSize = 11;
+        hideMeasureNumberRailBox.IsChecked = !timeline.ShowMeasureNumberRail;
+        hideMeasureNumberRailBox.Margin = new Thickness(2, 5, 0, 3);
+        hideMeasureNumberRailBox.IsCheckedChanged += (_, _) =>
+        {
+            if (suppressEditorViewControls) return;
+            timeline.ShowMeasureNumberRail = hideMeasureNumberRailBox.IsChecked != true;
+            timeline.InvalidateVisual();
+            viewModel.SetStatus(hideMeasureNumberRailBox.IsChecked == true
+                ? "已隐藏轨道左侧的小节刻度线"
+                : "已显示轨道左侧的小节刻度线");
+        };
+        AutomationProperties.SetAutomationId(hideMeasureNumberRailBox, "Settings.HideMeasureNumberRail");
+        ToolTip.SetTip(hideMeasureNumberRailBox,
+            "开启后隐藏轨道左侧的小节刻度尺（刻度底板、竖线与小节数字）；轨道内的小节/分度线不受影响。");
+        editorScrollEffectsBox.Content = "编辑器内实现 SV 及 VSM 效果（编辑页预览原生 timing 与 4KSP VSM 滚动效果）";
+        editorScrollEffectsBox.FontSize = 11;
+        editorScrollEffectsBox.IsChecked = editorScrollEffectsEnabled;
+        editorScrollEffectsBox.Margin = new Thickness(2, 5, 0, 3);
+        editorScrollEffectsBox.IsCheckedChanged += (_, _) =>
+        {
+            if (suppressEditorViewControls) return;
+            SetEditorScrollEffectsEnabled(editorScrollEffectsBox.IsChecked == true, persist: true);
+        };
+        AutomationProperties.SetAutomationId(editorScrollEffectsBox, "Settings.EditorScrollEffects");
+        ToolTip.SetTip(editorScrollEffectsBox,
+            "开启后：原生 timing 的 SV（Scroll/Jump）与 4KSP 的 VSM scrollspeed/velocity 在编辑页面中按与播放测试相同的滚动坐标显示；关闭则保持线性时间轴。与谱面文件导出无关，只影响编辑器显示。");
         AutomationProperties.SetAutomationId(frameRateLimitBox, "FrameRateLimitBox");
         AutomationProperties.SetName(frameRateLimitBox, "帧率上限");
         AutomationProperties.SetHelpText(
@@ -12578,6 +14049,8 @@ public sealed class MainWindow : PlatformWindow
             TimingField("固定分度", settingsFixedSnapBox),
             TimingField("Un-snap 滚动分度", settingsUnsnapScrollBox),
             settingsQuickRangeCopyBox,
+            hideMeasureNumberRailBox,
+            editorScrollEffectsBox,
             TimingField("Note 对齐", anchorGrid),
             TimingField("栅格宽度（每列）", gridLaneWidthSlider),
             gridLaneWidthValueText,
@@ -13873,6 +15346,13 @@ public sealed class MainWindow : PlatformWindow
         difficultyInfoCardTransform.X = editorViewSettings.DifficultyCardX;
         difficultyInfoCardTransform.Y = editorViewSettings.DifficultyCardY;
         ApplyDifficultyCardCollapsedState();
+        timeline.SetEditorScrollEffectsEnabled(editorScrollEffectsEnabled);
+        timeline.SetSubColumnPlacementEnabled(
+            viewModel.ActiveTab?.Session.Document.Vivid?.SubColumnPlacementEnabled == true);
+        timeline.SetSubColumnStretchEnabled(
+            viewModel.ActiveTab?.Session.Document.Vivid?.SubColumnStretchEnabled == true);
+        timeline.SetSubColumnPlacementWidth(subColumnPlacementWidth);
+        timeline.SetTrackDecalPlacementWidth(trackDecalPlacementWidth);
         timeline.ConfigureView(
             editorViewSettings.GridLaneWidth,
             editorViewSettings.GridBeatHeight,
@@ -14544,6 +16024,62 @@ public sealed class MainWindow : PlatformWindow
             WindowsInspectorParityPolicy.MetadataToolButtonMargin;
         AutomationProperties.SetAutomationId(metadataBackgroundSelectButton, "Metadata.BackgroundSelect");
         AutomationProperties.SetName(metadataBackgroundSelectButton, "选择背景图片");
+
+        // Key / RM chart background video (meta.video) and BGA storyboard (meta.bga / .uis).
+        AutomationProperties.SetAutomationId(metadataVideoFileBox, "Metadata.VideoFile");
+        AutomationProperties.SetName(metadataVideoFileBox, "背景视频文件");
+        metadataVideoSelectButton.Content = "选择…";
+        metadataVideoSelectButton.Click += async (_, _) => await ImportChartBackgroundVideoAsync();
+        ApplyWpfToolButtonStyle(metadataVideoSelectButton);
+        metadataVideoSelectButton.Margin = WindowsInspectorParityPolicy.MetadataToolButtonMargin;
+        AutomationProperties.SetAutomationId(metadataVideoSelectButton, "Metadata.VideoSelect");
+        AutomationProperties.SetName(metadataVideoSelectButton, "选择背景视频");
+        ToolTip.SetTip(metadataVideoSelectButton, "选择视频并复制到谱面目录，写入 meta.video（Key / RM 模式）");
+        metadataVideoSyncButton.Content = "对轴…";
+        metadataVideoSyncButton.Click += async (_, _) => await OpenVideoSyncDialogAsync();
+        ApplyWpfToolButtonStyle(metadataVideoSyncButton);
+        metadataVideoSyncButton.Margin = WindowsInspectorParityPolicy.MetadataToolButtonMargin;
+        AutomationProperties.SetAutomationId(metadataVideoSyncButton, "Metadata.VideoSync");
+        AutomationProperties.SetName(metadataVideoSyncButton, "视频对轴");
+        ToolTip.SetTip(metadataVideoSyncButton, "预览视频帧并按音频/谱面调整视频偏移（对轴）");
+        metadataVideoPluginHelpButton.Content = "MalodyV 插件";
+        metadataVideoPluginHelpButton.Click += async (_, _) => await OpenVideoPluginHelpAsync();
+        ApplyWpfToolButtonStyle(metadataVideoPluginHelpButton);
+        metadataVideoPluginHelpButton.Margin = new Thickness(0, 0, 6, 4);
+        AutomationProperties.SetAutomationId(metadataVideoPluginHelpButton, "Metadata.VideoPluginHelp");
+        AutomationProperties.SetName(metadataVideoPluginHelpButton, "MalodyV 插件下载与状态检测");
+        ToolTip.SetTip(metadataVideoPluginHelpButton,
+            "只在 Luma 插入视频不会让 MalodyV 原生同步播放：查看步骤、安装随程序附带的 LumaVideoSync 插件");
+        metadataVideoPluginHintText.FontSize = 10;
+        metadataVideoPluginHintText.Foreground = new SolidColorBrush(Color.Parse("#FFD2A8"));
+        metadataVideoPluginHintText.TextWrapping = TextWrapping.Wrap;
+        metadataVideoPluginHintText.Text =
+            "只在 Luma 选视频不会让 MalodyV 原生同步播放：请保存并导出含 info.asm / info.json / mode_ext.skin 和对齐视频的曲包，" +
+            "再点「插件/帮助」一键安装内置 BepInEx 6 + LumaVideoSync 到 MalodyV 并重启 MalodyV。";
+        AutomationProperties.SetAutomationId(metadataVideoPluginHintText, "Metadata.VideoPluginHint");
+        metadataVideoClearButton.Content = "清除";
+        metadataVideoClearButton.Click += async (_, _) => await ClearChartBackgroundVideoAsync();
+        ApplyWpfToolButtonStyle(metadataVideoClearButton);
+        metadataVideoClearButton.Margin = new Thickness(0);
+        AutomationProperties.SetAutomationId(metadataVideoClearButton, "Metadata.VideoClear");
+        AutomationProperties.SetName(metadataVideoClearButton, "清除背景视频");
+        metadataVideoFileBox.PlaceholderText = "meta.video（mp4 / webm / mov…）";
+        AutomationProperties.SetAutomationId(metadataStoryboardFileBox, "Metadata.StoryboardFile");
+        AutomationProperties.SetName(metadataStoryboardFileBox, "故事板文件");
+        metadataStoryboardEditButton.Content = "编辑…";
+        metadataStoryboardEditButton.Click += async (_, _) => await OpenStoryboardEditorAsync();
+        ApplyWpfToolButtonStyle(metadataStoryboardEditButton);
+        metadataStoryboardEditButton.Margin = WindowsInspectorParityPolicy.MetadataToolButtonMargin;
+        AutomationProperties.SetAutomationId(metadataStoryboardEditButton, "Metadata.StoryboardEdit");
+        AutomationProperties.SetName(metadataStoryboardEditButton, "编辑故事板");
+        ToolTip.SetTip(metadataStoryboardEditButton, "编辑故事板 BGA 脚本（.uis，写入 meta.bga；Key / RM 模式）");
+        metadataStoryboardClearButton.Content = "清除";
+        metadataStoryboardClearButton.Click += async (_, _) => await ClearChartStoryboardAsync();
+        ApplyWpfToolButtonStyle(metadataStoryboardClearButton);
+        metadataStoryboardClearButton.Margin = new Thickness(0);
+        AutomationProperties.SetAutomationId(metadataStoryboardClearButton, "Metadata.StoryboardClear");
+        AutomationProperties.SetName(metadataStoryboardClearButton, "清除故事板引用");
+        metadataStoryboardFileBox.PlaceholderText = "meta.bga（.uis 故事板）";
         metadataAnalyzeSingleTempoButton.Content = "检测 BPM 与 Offset";
         metadataAnalyzeSingleTempoButton.Click += async (_, _) => await StartSingleTempoAnalysisAsync();
         ApplyWpfAssignButtonStyle(metadataAnalyzeSingleTempoButton);
@@ -14705,6 +16241,44 @@ public sealed class MainWindow : PlatformWindow
             metadataBackgroundSelectButton,
             WindowsInspectorParityPolicy.MetadataFileActionColumnWidth);
 
+        metadataVideoFileBox.Margin = new Thickness(0, 0, 7, 0);
+        var videoFileLine = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("*,4,58"),
+            MinWidth = 0
+        };
+        videoFileLine.Children.Add(new InspectorFlexibleField { Child = metadataVideoFileBox });
+        Grid.SetColumn(metadataVideoSelectButton, 2);
+        videoFileLine.Children.Add(metadataVideoSelectButton);
+        var videoActions = new WrapPanel { Orientation = Orientation.Horizontal };
+        videoActions.Children.Add(metadataVideoSyncButton);
+        videoActions.Children.Add(metadataVideoPluginHelpButton);
+        videoActions.Children.Add(metadataVideoClearButton);
+        var videoRow = new StackPanel
+        {
+            Spacing = 2,
+            MinWidth = 0,
+            Children =
+            {
+                videoFileLine,
+                videoActions,
+                metadataVideoPluginHintText
+            }
+        };
+
+        metadataStoryboardFileBox.Margin = new Thickness(0, 0, 7, 0);
+        var storyboardRow = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("*,6,86,4,52"),
+            MinWidth = 0,
+            ClipToBounds = true
+        };
+        storyboardRow.Children.Add(new InspectorFlexibleField { Child = metadataStoryboardFileBox });
+        Grid.SetColumn(metadataStoryboardEditButton, 2);
+        storyboardRow.Children.Add(metadataStoryboardEditButton);
+        Grid.SetColumn(metadataStoryboardClearButton, 4);
+        storyboardRow.Children.Add(metadataStoryboardClearButton);
+
         var analysisButtons = new StackPanel
         {
             Spacing = 0,
@@ -14731,6 +16305,70 @@ public sealed class MainWindow : PlatformWindow
         var previewField = MetadataPairField("预览时间（ms）", previewRow);
         Grid.SetColumn(previewField, 2);
         offsetPreview.Children.Add(previewField);
+
+        // ---- 4KSP difficulty info (vivid/stasis info.json) ----
+        vividSlotBox.ItemsSource = new[] { "1 · opening", "2 · middle", "3 · finale", "4 · encore" };
+        vividSlotBox.SelectedIndex = 0;
+        vividSlotBox.HorizontalAlignment = HorizontalAlignment.Stretch;
+        AutomationProperties.SetAutomationId(vividSlotBox, "Vivid.Slot");
+        AutomationProperties.SetName(vividSlotBox, "4KSP 难度槽位");
+        vividSlotBox.SelectionChanged += (_, _) =>
+        {
+            UpdateVividSlotDisplay();
+            if (vividDifficultyLoading) return;
+            LoadVividDifficultySlotFromDocument();
+        };
+        AutomationProperties.SetAutomationId(vividSlotDisplay, "Vivid.SlotDisplay");
+        foreach (var box in new[] { vividDifficultyDisplayBox, vividDifficultyConstantBox, vividDifficultyDesignerBox })
+        {
+            box.HorizontalAlignment = HorizontalAlignment.Stretch;
+            box.MinWidth = 0;
+        }
+        vividDifficultyDisplayBox.PlaceholderText = "例如 Normal / Hard / 15";
+        vividDifficultyConstantBox.PlaceholderText = "定数，例如 15.5";
+        vividDifficultyDesignerBox.PlaceholderText = "谱师名";
+        AutomationProperties.SetAutomationId(vividDifficultyDisplayBox, "Vivid.DifficultyDisplay");
+        AutomationProperties.SetAutomationId(vividDifficultyConstantBox, "Vivid.DifficultyConstant");
+        AutomationProperties.SetAutomationId(vividDifficultyDesignerBox, "Vivid.DifficultyDesigner");
+        vividDifficultyApplyButton.Content = "应用 4KSP 难度信息";
+        vividDifficultyApplyButton.Click += async (_, _) => await ApplyVividDifficultyAsync();
+        ApplyWpfPrimaryButtonStyle(vividDifficultyApplyButton);
+        AutomationProperties.SetAutomationId(vividDifficultyApplyButton, "Vivid.DifficultyApply");
+        vividDifficultyStatusText.Foreground = MutedBrush;
+        vividDifficultyStatusText.FontSize = 10;
+        vividDifficultyStatusText.TextWrapping = TextWrapping.Wrap;
+        vividDifficultyStatusText.Text = "难度信息来自导出 info.json；只填所选槽位，其余槽位会清空。";
+        AutomationProperties.SetAutomationId(vividDifficultyStatusText, "Vivid.DifficultyStatus");
+        var vividSlotRow = new Grid { ColumnDefinitions = MetadataPairColumns() };
+        vividSlotRow.Children.Add(MetadataPairField("槽位（1 opening / 2 middle / 3 finale / 4 encore）", WrapDisplayedCombo(vividSlotBox, vividSlotDisplay)));
+        var vividDisplayField = MetadataPairField("难度名（difficulty_display）", vividDifficultyDisplayBox);
+        Grid.SetColumn(vividDisplayField, 2);
+        vividSlotRow.Children.Add(vividDisplayField);
+        var vividConstantRow = new Grid { ColumnDefinitions = MetadataPairColumns() };
+        vividConstantRow.Children.Add(MetadataPairField("定数（difficulty_constant）", vividDifficultyConstantBox));
+        var vividDesignerField = MetadataPairField("谱师（note_designer）", vividDifficultyDesignerBox);
+        Grid.SetColumn(vividDesignerField, 2);
+        vividConstantRow.Children.Add(vividDesignerField);
+        vividDifficultyPanel.Children.Add(new TextBlock
+        {
+            Text = "4KSP 难度信息（vivid/stasis info.json）",
+            Foreground = Brushes.White,
+            FontSize = 12,
+            FontWeight = FontWeight.SemiBold
+        });
+        vividDifficultyPanel.Children.Add(new TextBlock
+        {
+            Text = "MalodyV 显示的难度来自 info.json 的 difficulty_display_N / difficulty_constant_N / note_designer_N；槽位 1–4 对应 opening / middle / finale / encore（旧默认槽位 4 且未填难度名会显示 encore 0）。",
+            Foreground = MutedBrush,
+            FontSize = 10,
+            TextWrapping = TextWrapping.Wrap
+        });
+        vividDifficultyPanel.Children.Add(vividSlotRow);
+        vividDifficultyPanel.Children.Add(vividConstantRow);
+        vividDifficultyPanel.Children.Add(vividDifficultyApplyButton);
+        vividDifficultyPanel.Children.Add(vividDifficultyStatusText);
+        vividDifficultyPanel.IsVisible = false;
+        vividDifficultyPanel.Margin = new Thickness(0, 4, 0, 0);
 
         var metadataStatsGrid =
             new Grid { ColumnDefinitions = new ColumnDefinitions("*,*,*") };
@@ -14785,6 +16423,60 @@ public sealed class MainWindow : PlatformWindow
         };
         AutomationProperties.SetAutomationId(metadataStatsPanel, "Metadata.Stats");
 
+        // Single mode-conversion entry: kept under chart metadata; the title
+        // bar and in-chart toolbox no longer expose RM/4KSP conversion buttons.
+        metadataRmConvertButton = new Button { Content = "转为 RM Free" };
+        ApplyWpfToolButtonStyle(metadataRmConvertButton);
+        metadataRmConvertButton.Click += (_, _) => ToggleRmFreeMode();
+        AutomationProperties.SetAutomationId(metadataRmConvertButton, "Metadata.Mode.RmConvert");
+        metadataVividConvertButton = new Button { Content = "转为 4KSP" };
+        ApplyWpfToolButtonStyle(metadataVividConvertButton);
+        metadataVividConvertButton.Click += async (_, _) => await ToggleVivid4KspMode();
+        AutomationProperties.SetAutomationId(metadataVividConvertButton, "Metadata.Mode.VividConvert");
+        metadataModeConversionStatusText = new TextBlock
+        {
+            Foreground = MutedBrush,
+            FontSize = 10,
+            TextWrapping = TextWrapping.Wrap,
+            Text = "RM Free 可随时转回 Key 模式；4KSP 为单向转换，转换后不可回滚。"
+        };
+        AutomationProperties.SetAutomationId(metadataModeConversionStatusText, "Metadata.Mode.Status");
+        var modeConversionButtons = new WrapPanel { Orientation = Orientation.Horizontal };
+        modeConversionButtons.Children.Add(metadataRmConvertButton);
+        modeConversionButtons.Children.Add(metadataVividConvertButton);
+        var modeConversionPanel = new Border
+        {
+            Background = new SolidColorBrush(Color.Parse("#202326")),
+            BorderBrush = new SolidColorBrush(Color.Parse("#30353A")),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(3),
+            Padding = new Thickness(12),
+            Child = new StackPanel
+            {
+                Spacing = 6,
+                Children =
+                {
+                    new TextBlock
+                    {
+                        Text = "模式转换",
+                        Foreground = Brushes.White,
+                        FontSize = 12,
+                        FontWeight = FontWeight.SemiBold
+                    },
+                    new TextBlock
+                    {
+                        Text = "在谱面信息下方转换当前谱面模式；4KSP 导出已内置到顶部齿轮菜单的「导出」按钮。",
+                        Foreground = MutedBrush,
+                        FontSize = 10,
+                        TextWrapping = TextWrapping.Wrap
+                    },
+                    modeConversionButtons,
+                    metadataModeConversionStatusText
+                }
+            }
+        };
+        AutomationProperties.SetAutomationId(modeConversionPanel, "Metadata.ModeConversion");
+
         return new StackPanel
         {
             Spacing = 8,
@@ -14825,6 +16517,9 @@ public sealed class MainWindow : PlatformWindow
                 offsetPreview,
                 TimingField("歌曲封面", coverRow),
                 TimingField("背景图片", backgroundRow),
+                TimingField("背景视频（Key / RM 模式 · meta.video）", videoRow),
+                TimingField("故事板 BGA（Key / RM 模式 · meta.bga）", storyboardRow),
+                vividDifficultyPanel,
                 new TextBlock
                 {
                     Text = "降低轨道数会删除超出新轨道范围的正式 Note，因此同时需要 Note 权限。",
@@ -14834,7 +16529,8 @@ public sealed class MainWindow : PlatformWindow
                 },
                 metadataApplyButton,
                 metadataStatsPanel,
-                metadataStatusText
+                metadataStatusText,
+                modeConversionPanel
             }
         };
     }
@@ -16394,7 +18090,7 @@ public sealed class MainWindow : PlatformWindow
             // Which preset this block belongs to. Filing is a display filter
             // only: it never touches the block's text, its notes or a group.
             var drawerIds = new List<int?> { null };
-            var drawer = new ComboBox
+            var drawer = new LumaComboBox
             {
                 FontSize = 11,
                 Padding = new Thickness(6, 2),
@@ -17535,6 +19231,7 @@ public sealed class MainWindow : PlatformWindow
     private FourKspVsmEditor? fourKspVsmEditor;
     private WildcanyonSvPanel? wildcanyonSvPanel;
     private int fourKspSvMode;
+    private Action? applyTimingShell;
 
     private Control BuildTimingShell(Control tablePane)
     {
@@ -17571,6 +19268,12 @@ public sealed class MainWindow : PlatformWindow
                 timeline.InvalidateVisual();
                 RefreshTimingList((Guid?)null, force: true);
                 UpdateSelectionUi();
+            },
+            () => timeline.ShowVsmEffectMarkers,
+            visible =>
+            {
+                timeline.ShowVsmEffectMarkers = visible;
+                timeline.InvalidateVisual();
             });
         vsmPane.IsVisible = false;
         AutomationProperties.SetAutomationId(vsmPane, "Inspector.Timing.KspVsmPane");
@@ -17627,7 +19330,11 @@ public sealed class MainWindow : PlatformWindow
             vsmPane.IsVisible = showVsm;
             StyleMode(svModeButton, !showVsm);
             StyleMode(vsmModeButton, showVsm);
-            if (showVsm) vsmPane.SyncFromSession();
+            if (showVsm)
+            {
+                vsmPane.SyncFromSession();
+                vsmPane.SetCurrentBeat(timeline.CurrentBeat);
+            }
             else
             {
                 ksvPane.SyncFromSession();
@@ -17670,6 +19377,7 @@ public sealed class MainWindow : PlatformWindow
         svTab.Button.Click += (_, _) => { timingSubTabIndex = 1; Apply(); };
         ksvTab.Button.Click += (_, _) => { timingSubTabIndex = 2; Apply(); };
         wcTab.Button.Click += (_, _) => { timingSubTabIndex = 3; Apply(); };
+        applyTimingShell = Apply;
 
         var strip = new Grid
         {
@@ -20472,6 +22180,8 @@ public sealed class MainWindow : PlatformWindow
             viewModel.SetStatus("没有活动谱面可播放");
             return;
         }
+        // Refresh the real-time SDVX music-effect spans before starting audio.
+        LumaChart.Avalonia.Audio.SdvxEffectRuntimeState.SetChart(tab.Session.Document);
 
         var pendingLogicalPlayback = editorSeekPending &&
                                      ReferenceEquals(editorSeekTab, tab) &&
@@ -21744,6 +23454,8 @@ public sealed class MainWindow : PlatformWindow
 
     private void Timeline_CurrentBeatChanged(object? sender, double beat)
     {
+        fourKspVsmEditor?.SetCurrentBeat(beat);
+        fourKspSvPanel?.SetCurrentBeat(beat);
         if (settingProgrammaticPlaybackBeat) return;
         UpdatePlaybackPositionUi(beat);
         UpdateInspector();
@@ -22155,7 +23867,7 @@ public sealed class MainWindow : PlatformWindow
             RefreshTimelineOnlineCreators();
             SetProgrammaticPlaybackBeat(activeTab.CurrentBeat);
             activeTab.Session.SnapDivision = editorViewSettings.SnapDivision;
-            divisionPicker.SelectedItem = activeTab.Session.SnapDivision;
+            SelectDivisionPicker(activeTab.Session.SnapDivision);
             SyncSettingsSnapBox(activeTab.Session.SnapDivision);
             RefreshQuickValuesPaletteValues();
             _ = GetAudioTimingMap(activeTab);
@@ -22529,6 +24241,7 @@ public sealed class MainWindow : PlatformWindow
             metadataEditorDirty = false;
             metadataEditorBaseline = null;
             metadataStatusText.Text = "没有打开的谱面。";
+            vividDifficultyPanel.IsVisible = false;
             return;
         }
         var tabChanged = metadataEditorTabId != tab.Id;
@@ -22546,6 +24259,7 @@ public sealed class MainWindow : PlatformWindow
             : null;
         var draft = rebased?.Draft ?? authoritative;
         PopulateMetadataEditorDraft(tab, draft);
+        RefreshVividDifficultyUi(tab, force);
         metadataEditorTabId = tab.Id;
         metadataEditorChangeSerial = tab.Session.ChangeSerial;
         metadataEditorBaseline = authoritative;
@@ -22622,6 +24336,8 @@ public sealed class MainWindow : PlatformWindow
             metadataAudioFileBox.Text = tab.Session.Document.Metadata.AudioFile;
             metadataCoverFileBox.Text = draft.CoverFile;
             metadataBackgroundFileBox.Text = draft.BackgroundFile;
+            metadataVideoFileBox.Text = tab.Session.Document.Metadata.VideoFile;
+            metadataStoryboardFileBox.Text = tab.Session.Document.Metadata.StoryboardFile;
         }
         finally
         {
@@ -22883,6 +24599,662 @@ public sealed class MainWindow : PlatformWindow
             imageImportInProgress = false;
             UpdateEditorAvailability();
         }
+    }
+
+    /// <summary>
+    /// Inserts / replaces the Key or RM chart background video: copies the file
+    /// into the chart folder and stores meta.video through one undoable mutation.
+    /// </summary>
+    /// <summary>
+    /// Compiles the chart background (storyboard layers from a simple .uis plus
+    /// meta.video) into chart_playback.asm, a MalodyV SkinFile protobuf, and
+    /// returns the file name to store in meta.mode_ext.skin. MalodyV's
+    /// ScenePlay.PrepareSkin → Skin.CreateFromASMFile loads this chart skin:
+    /// CustomImage (type=5000) modules render the storyboard layers and a
+    /// CustomVideo (type=5005) module makes SkinRuntimeVideo play meta.video.
+    /// </summary>
+    private async Task<(string SkinFile, string Detail, string PlaybackVideo)> RegenerateChartPlaybackSkinAsync(
+        DesktopChartTab tab,
+        IReadOnlyList<UisLayerSpec>? storyboardLayers,
+        string? videoFileOverride = null,
+        bool preserveExistingOnUnparseable = false,
+        double? videoOffsetOverride = null)
+    {
+        // MalodyV's Skin.CreateFromASMFile(file) only uses the file's folder and
+        // Skin.LoadASM always loads "<folder>/info.asm"; Skin.Setup also reads
+        // "<folder>/info.json". Writing any other name (e.g. chart_playback.asm)
+        // is silently ignored by MalodyV, so the playback skin MUST be info.asm +
+        // info.json in the chart directory.
+        const string skinFile = "info.asm";
+        var document = tab.Session.Document;
+        var chartDir = Path.GetDirectoryName(Path.GetFullPath(tab.WorkingPath)) ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(chartDir)) return (document.Metadata.StoryboardSkinFile, "无编辑目录", document.Metadata.PlaybackVideoFile);
+        var videoFile = (videoFileOverride ?? document.Metadata.VideoFile ?? string.Empty).Trim();
+        var layers = new List<UisLayerSpec>();
+        var unparseable = false;
+        if (storyboardLayers != null)
+        {
+            layers.AddRange(storyboardLayers);
+        }
+        else if (!string.IsNullOrWhiteSpace(document.Metadata.StoryboardFile))
+        {
+            var storyboardPath = Path.Combine(chartDir, document.Metadata.StoryboardFile);
+            if (File.Exists(storyboardPath))
+            {
+                var script = await File.ReadAllTextAsync(storyboardPath);
+                if (UisStoryboard.TryParseSimpleLayers(script, out var parsedLayers, out _))
+                    layers.AddRange(parsedLayers);
+                else
+                    unparseable = true;
+            }
+        }
+        if (unparseable && preserveExistingOnUnparseable)
+            return (document.Metadata.StoryboardSkinFile, "故事板为高级脚本，保留原播放皮肤", document.Metadata.PlaybackVideoFile);
+        if (layers.Count == 0 && string.IsNullOrWhiteSpace(videoFile))
+            return (string.Empty, "无视频/可转换图层", string.Empty);
+        // Bake the Luma offset into a copy of the video so MalodyV (which
+        // ignores _luma_video_offset and starts the file at chart time 0) shows
+        // the video aligned with the chart.
+        var effectiveVideo = videoFile;
+        var playbackVideo = string.Empty;
+        var alignmentNote = string.Empty;
+        var videoOffset = videoOffsetOverride ?? document.Metadata.VideoOffsetMs;
+        if (!string.IsNullOrWhiteSpace(videoFile) && Math.Abs(videoOffset) >= 0.5)
+        {
+            if (File.Exists(Path.Combine(chartDir, videoFile)))
+            {
+                var aligned = await LumaChart.Application.Exporting.VideoAlignmentService.EnsureAlignedAsync(chartDir, videoFile, videoOffset);
+                if (aligned.FileName != null)
+                {
+                    effectiveVideo = aligned.FileName;
+                    playbackVideo = aligned.FileName;
+                    alignmentNote = $"（已按偏移 {videoOffset:+0.###;-0.###;0} ms 烘焙对齐视频）";
+                }
+                else
+                {
+                    alignmentNote = "（对齐视频生成失败，仍使用原视频：" + aligned.Error + "）";
+                }
+            }
+            else
+            {
+                alignmentNote = "（源视频文件不存在，沿用原视频引用）";
+            }
+        }
+        var skinBytes = MalodySkinFile.Build(
+            layers,
+            document.Metadata.Creator,
+            document.Metadata.Title + " Playback",
+            effectiveVideo);
+        foreach (var name in new[] { "info.asm", "info.json" })
+        {
+            var existing = Path.Combine(chartDir, name);
+            var backup = existing + ".luma-backup";
+            if (File.Exists(existing) && !File.Exists(backup))
+            {
+                try { File.Copy(existing, backup); } catch { }
+            }
+        }
+        await File.WriteAllBytesAsync(Path.Combine(chartDir, skinFile), skinBytes);
+        var skinInfo = new JsonObject
+        {
+            ["title"] = string.IsNullOrWhiteSpace(document.Metadata.Title) ? "LumaChart Playback" : document.Metadata.Title,
+            ["desc"] = "LumaChart playback skin (storyboard + video)",
+            ["cover"] = "",
+            ["creator"] = string.IsNullOrWhiteSpace(document.Metadata.Creator) ? "wildcanyon" : document.Metadata.Creator,
+            ["version"] = 0,
+            ["mode"] = 0,
+            ["key"] = 4,
+            ["feature"] = 2,
+            ["skinid"] = 0,
+            ["updatedTime"] = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
+            ["special"] = null
+        };
+        await File.WriteAllTextAsync(Path.Combine(chartDir, "info.json"), skinInfo.ToJsonString());
+        var detail = layers.Count + " 个图层" + (string.IsNullOrWhiteSpace(effectiveVideo) ? "" : " + 视频 " + effectiveVideo) + alignmentNote;
+        return (skinFile, detail, playbackVideo);
+    }
+
+    private async Task OpenVideoPluginHelpAsync()
+    {
+        var dialog = new VideoPluginHelpDialog(displayScaleSettings.UiScale, displayScaleSettings.FontScale);
+        await dialog.ShowDialog(this);
+    }
+
+    private async Task ImportChartBackgroundVideoAsync()
+    {
+        var tab = viewModel.ActiveTab;
+        if (tab == null || backgroundAssetImportInProgress) return;
+        if (tab.Session.IsReadOnly || !tab.Session.CanEditMetadata)
+        {
+            metadataStatusText.Text = tab.Session.IsReadOnly
+                ? "观察者不能修改背景视频。"
+                : "设置背景视频需要谱面信息权限。";
+            metadataStatusText.Foreground = Brushes.OrangeRed;
+            return;
+        }
+        if (tab.Session.Document.IsVivid4Ksp)
+        {
+            metadataStatusText.Text = "4KSP 谱面请使用 VSM 的 video / 故事板参数；meta.video 仅用于 Key 与 RM 模式。";
+            metadataStatusText.Foreground = Brushes.OrangeRed;
+            return;
+        }
+        backgroundAssetImportInProgress = true;
+        UpdateEditorAvailability();
+        try
+        {
+            var sourcePath = await PickLocalFileAsync(
+                new FilePickerOpenOptions
+                {
+                    Title = "选择背景视频",
+                    AllowMultiple = false,
+                    FileTypeFilter =
+                    [
+                        new FilePickerFileType("视频文件")
+                        {
+                            Patterns = ["*.mp4", "*.webm", "*.mov", "*.m4v", "*.ogv"],
+                            MimeTypes = ["video/*"]
+                        }
+                    ]
+                },
+                PickedFileRetention.Transient);
+            if (string.IsNullOrWhiteSpace(sourcePath)) return;
+            var imported = await Task.Run(
+                () => ChartAssetImportService.ImportVideo(
+                    tab.WorkingPath,
+                    Path.GetFullPath(sourcePath),
+                    tab.SourcePath));
+            if (viewModel.ActiveTab?.Id != tab.Id)
+            {
+                metadataStatusText.Text = "导入期间已切换谱面；视频文件已复制但未写入原谱面引用。";
+                metadataStatusText.Foreground = MutedBrush;
+                return;
+            }
+            var importSkin = await RegenerateChartPlaybackSkinAsync(tab, null, imported.FileName, videoOffsetOverride: 0);
+            tab.Session.Mutate(document =>
+            {
+                document.Metadata.VideoFile = imported.FileName;
+                document.Metadata.VideoOffsetMs = 0;
+                document.Metadata.StoryboardSkinFile = importSkin.SkinFile;
+                document.Metadata.PlaybackVideoFile = importSkin.PlaybackVideo;
+            });
+            await viewModel.PersistAsync();
+            metadataVideoFileBox.Text = tab.Session.Document.Metadata.VideoFile;
+            var message = string.IsNullOrWhiteSpace(importSkin.SkinFile)
+                ? AvaloniaLocalizationCatalog.Format(
+                    "背景视频已设置为 {0}（meta.video，已复制到谱面目录）；保存谱面后生效。",
+                    imported.FileName)
+                : AvaloniaLocalizationCatalog.Format(
+                    "背景视频已设置为 {0}（meta.video）；已生成 {1}（{2}，mode_ext.skin）。请保存并导出曲包，再点「插件/帮助」把 LumaVideoSync 安装到 MalodyV 并重启，才能原生同步播放。",
+                    imported.FileName, importSkin.SkinFile, importSkin.Detail);
+            metadataStatusText.Text = message;
+            metadataStatusText.Foreground = MutedBrush;
+            viewModel.SetStatus(message);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            metadataStatusText.Text = "无法导入背景视频：" + AvaloniaLocalizationCatalog.Text(exception.Message);
+            metadataStatusText.Foreground = Brushes.OrangeRed;
+            viewModel.SetStatus(metadataStatusText.Text);
+        }
+        finally
+        {
+            backgroundAssetImportInProgress = false;
+            UpdateEditorAvailability();
+        }
+    }
+
+    private async Task ClearChartBackgroundVideoAsync()
+    {
+        var tab = viewModel.ActiveTab;
+        if (tab == null) return;
+        if (tab.Session.IsReadOnly || !tab.Session.CanEditMetadata)
+        {
+            metadataStatusText.Text = "没有修改背景视频的权限。";
+            metadataStatusText.Foreground = Brushes.OrangeRed;
+            return;
+        }
+        if (tab.Session.Document.IsVivid4Ksp)
+        {
+            metadataStatusText.Text = "4KSP 谱面不使用 meta.video。";
+            metadataStatusText.Foreground = Brushes.OrangeRed;
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(tab.Session.Document.Metadata.VideoFile))
+        {
+            metadataStatusText.Text = "当前谱面没有设置背景视频。";
+            metadataStatusText.Foreground = MutedBrush;
+            return;
+        }
+        var clearedSkin = await RegenerateChartPlaybackSkinAsync(tab, null, string.Empty, preserveExistingOnUnparseable: true);
+        tab.Session.Mutate(document =>
+        {
+            document.Metadata.VideoFile = string.Empty;
+            document.Metadata.PlaybackVideoFile = string.Empty;
+            document.Metadata.StoryboardSkinFile = clearedSkin.SkinFile;
+        });
+        await viewModel.PersistAsync();
+        metadataVideoFileBox.Text = string.Empty;
+        metadataStatusText.Text = "已清除背景视频引用（meta.video）；文件仍保留在谱面目录。" +
+                                  (string.IsNullOrWhiteSpace(clearedSkin.SkinFile)
+                                      ? " 当前无故事板图层，mode_ext.skin 已清除。"
+                                      : $" 已按故事板重建 {clearedSkin.SkinFile}（{clearedSkin.Detail}）。");
+        metadataStatusText.Foreground = MutedBrush;
+        viewModel.SetStatus(metadataStatusText.Text);
+        UpdateEditorAvailability();
+    }
+
+    /// <summary>
+    /// Avalonia 12 keeps painting the old ComboBox selection text after
+    /// programmatic SelectedIndex changes (and sometimes after UI picks), so
+    /// slot/mod/easing displays use an overlay TextBlock showing our state.
+    /// </summary>
+    private static Control WrapDisplayedCombo(ComboBox combo, TextBlock display)
+    {
+        var background = new SolidColorBrush(Color.Parse("#171C20"));
+        combo.Background = background;
+        display.Background = background;
+        display.Foreground = Brushes.White;
+        display.FontSize = 12;
+        display.VerticalAlignment = VerticalAlignment.Center;
+        display.Margin = new Thickness(8, 4, 28, 4);
+        display.TextTrimming = TextTrimming.CharacterEllipsis;
+        display.IsHitTestVisible = false;
+        return new Grid { Children = { combo, display } };
+    }
+
+    private void UpdateVividSlotDisplay()
+    {
+        vividSlotDisplay.Text = vividSlotBox.SelectedItem as string ?? "1 · opening";
+    }
+
+    private void LoadVividDifficultySlotFromDocument()
+    {
+        var tab = viewModel.ActiveTab;
+        if (tab == null || tab.Session.Document.Vivid == null) return;
+        var slot = Math.Clamp(vividSlotBox.SelectedIndex + 1, 1, 4);
+        var info = VividDifficulty.ReadSlot(tab.Session.Document, slot);
+        vividDifficultyLoading = true;
+        try
+        {
+            vividDifficultyDisplayBox.Text = info.Display;
+            vividDifficultyConstantBox.Text = info.Constant.ToString("0.###", CultureInfo.InvariantCulture);
+            vividDifficultyDesignerBox.Text = info.Designer;
+        }
+        finally
+        {
+            vividDifficultyLoading = false;
+        }
+    }
+
+    private void RefreshVividDifficultyUi(DesktopChartTab tab, bool force)
+    {
+        var document = tab.Session.Document;
+        var visible = document.IsVivid4Ksp && document.Vivid != null;
+        vividDifficultyPanel.IsVisible = visible;
+        if (!visible) return;
+        if (!force && vividDifficultyLoadedSerial == tab.Session.ChangeSerial) return;
+        vividDifficultyLoadedSerial = tab.Session.ChangeSerial;
+        var info = VividDifficulty.Read(document);
+        vividDifficultyLoading = true;
+        try
+        {
+            vividSlotBox.SelectedIndex = Math.Clamp(info.Slot - 1, 0, 3);
+            UpdateVividSlotDisplay();
+            vividDifficultyDisplayBox.Text = info.Display;
+            vividDifficultyConstantBox.Text = info.Constant.ToString("0.###", CultureInfo.InvariantCulture);
+            vividDifficultyDesignerBox.Text = info.Designer;
+        }
+        finally
+        {
+            vividDifficultyLoading = false;
+        }
+    }
+
+    private async Task ApplyVividDifficultyAsync()
+    {
+        var tab = viewModel.ActiveTab;
+        if (tab == null) return;
+        var document = tab.Session.Document;
+        if (!document.IsVivid4Ksp || document.Vivid == null)
+        {
+            vividDifficultyStatusText.Text = "当前不是 4KSP 谱面。";
+            vividDifficultyStatusText.Foreground = Brushes.OrangeRed;
+            return;
+        }
+        if (tab.Session.IsReadOnly || !tab.Session.CanEditMetadata)
+        {
+            vividDifficultyStatusText.Text = tab.Session.IsReadOnly
+                ? "观察者不能修改 4KSP 难度信息。"
+                : "修改 4KSP 难度信息需要谱面信息权限。";
+            vividDifficultyStatusText.Foreground = Brushes.OrangeRed;
+            return;
+        }
+        var slot = Math.Clamp(vividSlotBox.SelectedIndex + 1, 1, 4);
+        var display = (vividDifficultyDisplayBox.Text ?? string.Empty).Trim();
+        if (display.Length == 0)
+        {
+            vividDifficultyStatusText.Text = "难度名不能为空（例如 Normal / Hard / 15）。";
+            vividDifficultyStatusText.Foreground = Brushes.OrangeRed;
+            return;
+        }
+        if (!double.TryParse((vividDifficultyConstantBox.Text ?? string.Empty).Trim(), NumberStyles.Float,
+                CultureInfo.InvariantCulture, out var constant) ||
+            !double.IsFinite(constant) || constant < 0 || constant > 1000)
+        {
+            vividDifficultyStatusText.Text = "定数需为 0–1000 的数字（例如 15.5）。";
+            vividDifficultyStatusText.Foreground = Brushes.OrangeRed;
+            return;
+        }
+        var designer = (vividDifficultyDesignerBox.Text ?? string.Empty).Trim();
+        if (designer.Length == 0) designer = document.Metadata.Creator;
+        tab.Session.Mutate(doc =>
+        {
+            if (doc.Vivid != null) VividDifficulty.Write(doc, slot, display, constant, designer);
+        });
+        await viewModel.PersistAsync();
+        vividDifficultyLoadedSerial = -1;
+        RefreshVividDifficultyUi(tab, force: true);
+        var message = $"已应用 4KSP 难度信息：槽位 {slot}（{VividDifficulty.SlotName(slot)}）· 难度名 {display} · 定数 {constant:0.###} · 谱师 {designer}。";
+        vividDifficultyStatusText.Text = message;
+        vividDifficultyStatusText.Foreground = MutedBrush;
+        metadataStatusText.Text = message;
+        metadataStatusText.Foreground = MutedBrush;
+        viewModel.SetStatus(message);
+        UpdateEditorAvailability();
+    }
+
+    private async Task OpenVideoSyncDialogAsync()
+    {
+        var tab = viewModel.ActiveTab;
+        if (tab == null) return;
+        var document = tab.Session.Document;
+        var reference = document.Metadata.VideoFile;
+        if (string.IsNullOrWhiteSpace(reference))
+        {
+            metadataStatusText.Text = "当前谱面没有设置背景视频（meta.video）。";
+            metadataStatusText.Foreground = Brushes.OrangeRed;
+            return;
+        }
+        var videoPath = ChartAssetImportService.ResolveAssetPath(tab.WorkingPath, tab.SourcePath, reference);
+        if (string.IsNullOrWhiteSpace(videoPath))
+        {
+            metadataStatusText.Text = "找不到背景视频文件：" + reference + "（应位于谱面目录）。";
+            metadataStatusText.Foreground = Brushes.OrangeRed;
+            return;
+        }
+        if (tab.Session.IsReadOnly || !tab.Session.CanEditMetadata)
+        {
+            metadataStatusText.Text = "调整视频对轴需要谱面信息权限。";
+            metadataStatusText.Foreground = Brushes.OrangeRed;
+            return;
+        }
+        try
+        {
+            var timingMap = new TimingMap(document.Timing);
+            var chartEndMs = timingMap.BeatToMilliseconds(BeatPosition.FromDouble(document.EndBeat));
+            var settings = displayScaleController.CurrentSettings.Normalize();
+            double CurrentAudioMs()
+            {
+                var snapshot = audioTransport.PlaybackSnapshot;
+                var active = viewModel.ActiveTab;
+                if (active != null && ReferenceEquals(active, tab) &&
+                    snapshot?.IsLoaded == true && audioTransport.ActiveTabId == tab.Id &&
+                    snapshot.IsPlaying && snapshot.Position.TotalMilliseconds >= 0)
+                    return snapshot.Position.TotalMilliseconds;
+                return timingMap.BeatToMilliseconds(BeatPosition.FromDouble(Math.Max(0, timeline.CurrentBeat)));
+            }
+            double TotalAudioMs()
+            {
+                var snapshot = audioTransport.PlaybackSnapshot;
+                if (snapshot?.IsLoaded == true && snapshot.Duration.TotalMilliseconds > 1)
+                    return snapshot.Duration.TotalMilliseconds;
+                return Math.Max(1000, chartEndMs);
+            }
+            async Task SeekAsync(double ms)
+            {
+                QueueEditorSeek(tab, Math.Max(0, ms), resumeAfterSeek: false);
+                await Task.CompletedTask;
+            }
+            double RedlineMs() =>
+                timingMap.BeatToMilliseconds(BeatPosition.FromDouble(Math.Max(0, timeline.CurrentBeat)));
+            bool IsMainAudioPlaying()
+            {
+                var snapshot = audioTransport.PlaybackSnapshot;
+                var active = viewModel.ActiveTab;
+                return active != null && ReferenceEquals(active, tab) &&
+                       snapshot?.IsLoaded == true && audioTransport.ActiveTabId == tab.Id && snapshot.IsPlaying;
+            }
+            double MsToBeat(double ms) =>
+                timingMap.MillisecondsToBeat(Math.Max(0, ms)).Value;
+            double BeatToMs(double beat) =>
+                timingMap.BeatToMilliseconds(BeatPosition.FromDouble(Math.Max(0, beat)));
+            var dialog = new VideoSyncDialog(
+                reference,
+                videoPath,
+                document.Metadata.VideoOffsetMs,
+                settings.UiScale,
+                settings.FontScale,
+                CurrentAudioMs,
+                TotalAudioMs,
+                RedlineMs,
+                IsMainAudioPlaying,
+                MsToBeat,
+                BeatToMs,
+                ToggleAudioPlaybackAsync,
+                SeekAsync,
+                async offset =>
+                {
+                    if (tab.Session.IsReadOnly || !tab.Session.CanEditMetadata)
+                        return "当前谱面没有谱面信息权限。";
+                    tab.Session.Mutate(doc => doc.Metadata.VideoOffsetMs = offset);
+                    await viewModel.PersistAsync();
+                    // Rebuild info.asm/info.json and bake the new offset into
+                    // luma_aligned_video.mp4 for MalodyV playback.
+                    var syncedSkin = await RegenerateChartPlaybackSkinAsync(tab, null);
+                    tab.Session.Mutate(doc =>
+                    {
+                        doc.Metadata.StoryboardSkinFile = syncedSkin.SkinFile;
+                        doc.Metadata.PlaybackVideoFile = syncedSkin.PlaybackVideo;
+                    });
+                    await viewModel.PersistAsync();
+                    var message = $"已保存视频对轴偏移：{offset:0.###} ms（meta._luma_video_offset）；{syncedSkin.Detail}。MalodyV 将播放按偏移对齐后的视频。";
+                    metadataStatusText.Text = message;
+                    metadataStatusText.Foreground = MutedBrush;
+                    viewModel.SetStatus(message);
+                    return null;
+                });
+            await dialog.ShowDialog(this);
+        }
+        catch (Exception exception)
+        {
+            metadataStatusText.Text = "打开视频对轴失败：" + exception.Message;
+            metadataStatusText.Foreground = Brushes.OrangeRed;
+        }
+    }
+
+    /// <summary>
+    /// Opens the convenient BGA storyboard editor for Key / RM charts: it writes
+    /// .uis files into the chart folder and points meta.bga at the saved file.
+    /// </summary>
+    private async Task OpenStoryboardEditorAsync()
+    {
+        var tab = viewModel.ActiveTab;
+        if (tab == null || backgroundAssetImportInProgress) return;
+        if (tab.Session.IsReadOnly || !tab.Session.CanEditMetadata)
+        {
+            metadataStatusText.Text = tab.Session.IsReadOnly
+                ? "观察者不能修改故事板。"
+                : "编辑故事板需要谱面信息权限。";
+            metadataStatusText.Foreground = Brushes.OrangeRed;
+            return;
+        }
+        if (tab.Session.Document.IsVivid4Ksp)
+        {
+            metadataStatusText.Text = "4KSP 谱面的剧情/故事板在 VSM 脚本中编辑；meta.bga 仅用于 Key 与 RM 模式。";
+            metadataStatusText.Foreground = Brushes.OrangeRed;
+            return;
+        }
+        backgroundAssetImportInProgress = true;
+        UpdateEditorAvailability();
+        try
+        {
+            var document = tab.Session.Document;
+            var currentReference = document.Metadata.StoryboardFile;
+            var initialText = string.Empty;
+            var resolved = ChartAssetImportService.ResolveAssetPath(
+                tab.WorkingPath, tab.SourcePath, currentReference);
+            if (!string.IsNullOrWhiteSpace(resolved))
+            {
+                try
+                {
+                    initialText = await Task.Run(() => File.ReadAllText(resolved));
+                }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                {
+                    metadataStatusText.Text = "读取现有故事板失败：" + exception.Message;
+                    metadataStatusText.Foreground = Brushes.OrangeRed;
+                    return;
+                }
+            }
+            var defaultEndMs = 0d;
+            try
+            {
+                var timingMap = new TimingMap(document.Timing);
+                defaultEndMs = timingMap.BeatToMilliseconds(BeatPosition.FromDouble(document.EndBeat));
+            }
+            catch
+            {
+                defaultEndMs = 10000;
+            }
+            var chartDir = Path.GetDirectoryName(Path.GetFullPath(tab.WorkingPath)) ?? string.Empty;
+            var settings = displayScaleController.CurrentSettings.Normalize();
+            async Task<string?> WriteStoryboardAsync(string fileName, string script)
+            {
+                if (tab.Session.IsReadOnly || !tab.Session.CanEditMetadata)
+                    return "当前谱面没有谱面信息权限。";
+                if (!UisStoryboard.IsValidStoryboardFileName(fileName, out var normalized))
+                    return "故事板文件名无效。";
+                if (string.IsNullOrWhiteSpace(chartDir)) return "当前谱面没有可用的编辑目录。";
+                Directory.CreateDirectory(chartDir);
+                var destination = Path.GetFullPath(Path.Combine(chartDir, normalized));
+                if (!string.Equals(Path.GetDirectoryName(destination), chartDir, StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(Path.GetDirectoryName(destination), chartDir, StringComparison.Ordinal))
+                    return "故事板文件必须位于谱面目录内。";
+                File.WriteAllText(destination, script, new System.Text.UTF8Encoding(false));
+                // MalodyV play loads a chart skin SkinFile (.asm) through
+                // meta.mode_ext.skin. Regenerate chart_playback.asm from the
+                // storyboard layers (simple mode) and the current meta.video.
+                var playbackSkin = UisStoryboard.TryParseSimpleLayers(script, out var parsedLayers, out _)
+                    ? await RegenerateChartPlaybackSkinAsync(tab, parsedLayers)
+                    : await RegenerateChartPlaybackSkinAsync(tab, null, preserveExistingOnUnparseable: true);
+                tab.Session.Mutate(doc =>
+                {
+                    doc.Metadata.StoryboardFile = normalized;
+                    doc.Metadata.StoryboardSkinFile = playbackSkin.SkinFile;
+                    doc.Metadata.PlaybackVideoFile = playbackSkin.PlaybackVideo;
+                });
+                await viewModel.PersistAsync();
+                metadataStoryboardFileBox.Text = normalized;
+                var message = string.IsNullOrWhiteSpace(playbackSkin.SkinFile)
+                    ? $"故事板已保存：{normalized}（meta.bga）。"
+                    : $"故事板已保存：{normalized}（meta.bga）+ {playbackSkin.SkinFile}（{playbackSkin.Detail}，mode_ext.skin，MalodyV 播放用皮肤）。";
+                metadataStatusText.Text = message;
+                metadataStatusText.Foreground = MutedBrush;
+                viewModel.SetStatus(message);
+                UpdateEditorAvailability();
+                return null;
+            }
+            async Task<StoryboardImagePick> PickImageAsync()
+            {
+                try
+                {
+                    var path = await PickLocalFileAsync(
+                        new FilePickerOpenOptions
+                        {
+                            Title = "选择故事板图层图片",
+                            AllowMultiple = false,
+                            FileTypeFilter =
+                            [
+                                new FilePickerFileType("图片文件")
+                                {
+                                    Patterns = ["*.png", "*.jpg", "*.jpeg", "*.webp", "*.bmp"],
+                                    MimeTypes = ["image/*"]
+                                }
+                            ]
+                        },
+                        PickedFileRetention.Transient);
+                    if (string.IsNullOrWhiteSpace(path)) return new StoryboardImagePick(null, null);
+                    var imported = await Task.Run(
+                        () => ChartAssetImportService.ImportImage(
+                            tab.WorkingPath, Path.GetFullPath(path), tab.SourcePath));
+                    return new StoryboardImagePick(imported.FileName, null);
+                }
+                catch (Exception exception) when (exception is not OperationCanceledException)
+                {
+                    return new StoryboardImagePick(null, "导入图片失败：" + exception.Message);
+                }
+            }
+            var dialog = new StoryboardEditorDialog(
+                document.Metadata.Title + " " + document.Metadata.Version,
+                currentReference,
+                initialText,
+                chartDir,
+                defaultEndMs,
+                settings.UiScale,
+                settings.FontScale,
+                PickImageAsync,
+                WriteStoryboardAsync);
+            await dialog.ShowDialog(this);
+        }
+        catch (Exception exception)
+        {
+            metadataStatusText.Text = "打开故事板编辑器失败：" + exception.Message;
+            metadataStatusText.Foreground = Brushes.OrangeRed;
+        }
+        finally
+        {
+            backgroundAssetImportInProgress = false;
+            UpdateEditorAvailability();
+        }
+    }
+
+    private async Task ClearChartStoryboardAsync()
+    {
+        var tab = viewModel.ActiveTab;
+        if (tab == null) return;
+        if (tab.Session.IsReadOnly || !tab.Session.CanEditMetadata)
+        {
+            metadataStatusText.Text = "没有修改故事板的权限。";
+            metadataStatusText.Foreground = Brushes.OrangeRed;
+            return;
+        }
+        if (tab.Session.Document.IsVivid4Ksp)
+        {
+            metadataStatusText.Text = "4KSP 谱面不使用 meta.bga。";
+            metadataStatusText.Foreground = Brushes.OrangeRed;
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(tab.Session.Document.Metadata.StoryboardFile))
+        {
+            metadataStatusText.Text = "当前谱面没有设置故事板。";
+            metadataStatusText.Foreground = MutedBrush;
+            return;
+        }
+        var remainingSkin = await RegenerateChartPlaybackSkinAsync(tab, Array.Empty<UisLayerSpec>());
+        tab.Session.Mutate(document =>
+        {
+            document.Metadata.StoryboardFile = string.Empty;
+            document.Metadata.StoryboardSkinFile = remainingSkin.SkinFile;
+            document.Metadata.PlaybackVideoFile = remainingSkin.PlaybackVideo;
+        });
+        await viewModel.PersistAsync();
+        metadataStoryboardFileBox.Text = string.Empty;
+        metadataStatusText.Text = string.IsNullOrWhiteSpace(remainingSkin.SkinFile)
+            ? "已清除故事板引用（meta.bga 与 mode_ext.skin）；.uis/.asm 文件仍保留在谱面目录。"
+            : $"已清除故事板引用（meta.bga）；视频仍在，已重建 {remainingSkin.SkinFile}（{remainingSkin.Detail}），mode_ext.skin 继续播放背景视频。";
+        metadataStatusText.Foreground = MutedBrush;
+        viewModel.SetStatus(metadataStatusText.Text);
+        UpdateEditorAvailability();
     }
 
     private void UpdateChartBackground(DesktopChartTab? tab)
@@ -23965,7 +26337,7 @@ public sealed class MainWindow : PlatformWindow
                         parentIds.Add(candidate);
                     }
                 }
-                parentCombo = new ComboBox
+                parentCombo = new LumaComboBox
                 {
                     ItemsSource = parentLabels,
                     SelectedIndex = Math.Max(0, parentIds.FindIndex(id => id == row.ParentId)),
@@ -25814,6 +28186,7 @@ public sealed class MainWindow : PlatformWindow
         {
             vividPaletteBodyControl.SetCanConvert(viewModel.ActiveTab.Session.Selection.Count > 0);
             SyncVividPaletteFromBackgroundSelection();
+            SyncVividPaletteFromSdvxSelection();
         }
         timeline.InvalidateVisual();
     }
@@ -26413,6 +28786,24 @@ public sealed class MainWindow : PlatformWindow
             canEditMetadata && !audioImportInProgress && !imageImportInProgress;
         metadataBackgroundSelectButton.IsEnabled =
             canEditMetadata && !audioImportInProgress && !imageImportInProgress;
+        var legacyBackgroundMeta = session != null && !session.Document.IsVivid4Ksp;
+        metadataVideoFileBox.IsEnabled = session != null;
+        metadataStoryboardFileBox.IsEnabled = session != null;
+        metadataVideoSelectButton.IsEnabled =
+            canEditMetadata && legacyBackgroundMeta && !backgroundAssetImportInProgress;
+        metadataVideoSyncButton.IsEnabled =
+            canEditMetadata && legacyBackgroundMeta && !backgroundAssetImportInProgress &&
+            !string.IsNullOrWhiteSpace(session?.Document.Metadata.VideoFile);
+        metadataVideoPluginHelpButton.IsEnabled = session != null;
+        metadataVideoPluginHintText.IsVisible = legacyBackgroundMeta;
+        metadataVideoClearButton.IsEnabled =
+            canEditMetadata && legacyBackgroundMeta && !backgroundAssetImportInProgress &&
+            !string.IsNullOrWhiteSpace(session?.Document.Metadata.VideoFile);
+        metadataStoryboardEditButton.IsEnabled =
+            canEditMetadata && legacyBackgroundMeta && !backgroundAssetImportInProgress;
+        metadataStoryboardClearButton.IsEnabled =
+            canEditMetadata && legacyBackgroundMeta && !backgroundAssetImportInProgress &&
+            !string.IsNullOrWhiteSpace(session?.Document.Metadata.StoryboardFile);
         metadataRomanizeTitleButton.IsEnabled = canEditMetadata && !titleRomanizationInProgress;
         metadataRomanizeArtistButton.IsEnabled = canEditMetadata && !artistRomanizationInProgress;
         metadataOffsetBox.IsEnabled = canEditTiming;
@@ -26647,8 +29038,24 @@ public sealed class MainWindow : PlatformWindow
         if (viewModel.ActiveTab == null) return;
         try
         {
-            _ = viewModel.CopyMixedSelection(timeline.SelectedTimingIds);
+            // Copy notes / timing effects and VSM side-marker mods in the same
+            // action. The VSM clipboard is always replaced (or cleared) here so
+            // a note-only copy never pastes stale VSM mods, and a VSM-only copy
+            // never leaves the previous note clipboard behind.
+            var clipboard = viewModel.CopyMixedSelection(timeline.SelectedTimingIds);
+            var copiedVsm = timeline.CopySelectedVsmMods();
             UpdateEditorAvailability();
+            var parts = new List<string>();
+            if (clipboard.NoteCount > 0) parts.Add($"{clipboard.NoteCount:N0} 个 Note");
+            if (clipboard.EffectCount > 0) parts.Add($"{clipboard.EffectCount:N0} 个 Effect");
+            if (timeline.LastCopiedVsmModCount > 0)
+                parts.Add($"{timeline.LastCopiedVsmModCount:N0} 个 VSM mod（{timeline.LastCopiedVsmMarkerBeatCount} 拍）");
+            if (parts.Count > 0)
+                viewModel.SetStatus("已复制 " + string.Join("、", parts) + "（Ctrl+V 可一起粘贴）");
+            else if (copiedVsm)
+                viewModel.SetStatus("选中的 VSM 标记里没有可复制的 mod");
+            else
+                viewModel.SetStatus("当前选择中没有可复制的 Note / Effect / VSM mod");
         }
         catch (InvalidOperationException exception)
         {
@@ -27234,11 +29641,37 @@ public sealed class MainWindow : PlatformWindow
         try
         {
             var redLineBeat = BeatPosition.FromDouble(timeline.CurrentBeat).Snap(tab.Session.SnapDivision);
-            var result = viewModel.PasteMixedSelection(redLineBeat);
-            if (!result.Applied) return;
-            timeline.SetSelectedTimings(result.TimingIds);
-            RefreshTimingList(result.TimingIds, force: true);
-            UpdateSelectionUi();
+            MixedSelectionPasteResult? noteResult = null;
+            if (viewModel.HasMixedSelectionClipboard)
+            {
+                noteResult = viewModel.PasteMixedSelection(redLineBeat);
+                if (noteResult.Applied)
+                {
+                    timeline.SetSelectedTimings(noteResult.TimingIds);
+                    RefreshTimingList(noteResult.TimingIds, force: true);
+                    UpdateSelectionUi();
+                }
+            }
+            // Paste VSM mods from the same clipboard snapshot as the notes.
+            var vsmHandled = timeline.PasteVsmModsAtCurrentBeat();
+            var pastedVsmCount = timeline.LastPastedVsmModCount;
+            UpdateEditorAvailability();
+            if (vsmHandled && pastedVsmCount == 0 && (noteResult == null || !noteResult.Applied))
+            {
+                // Preserve the VSM-specific error/empty message set by the surface.
+                return;
+            }
+            var parts = new List<string>();
+            if (noteResult is { Applied: true })
+            {
+                if (noteResult.NoteCount > 0) parts.Add($"{noteResult.NoteCount:N0} 个 Note");
+                if (noteResult.EffectCount > 0) parts.Add($"{noteResult.EffectCount:N0} 个 Effect");
+            }
+            if (pastedVsmCount > 0) parts.Add($"{pastedVsmCount:N0} 个 VSM mod");
+            if (parts.Count > 0)
+                viewModel.SetStatus("已在红线位置粘贴 " + string.Join("、", parts));
+            else if (noteResult == null && !vsmHandled)
+                viewModel.SetStatus("剪贴板为空");
         }
         catch (InvalidOperationException exception)
         {
@@ -31081,8 +33514,16 @@ public sealed class MainWindow : PlatformWindow
     private async Task OpenChartOrArchiveAsync(string path)
     {
         var extension = Path.GetExtension(path);
+        ChartArchiveInspection? inspection = null;
+        if (extension.Equals(".mcz", StringComparison.OrdinalIgnoreCase) ||
+            extension.Equals(".osz", StringComparison.OrdinalIgnoreCase))
+        {
+            inspection = await Task.Run(() => ChartArchiveImportService.InspectArchive(path));
+            viewModel.SetStatus("检测到谱包：" + inspection.Summary);
+        }
         if (extension.Equals(".mcz", StringComparison.OrdinalIgnoreCase) &&
-            await Task.Run(() => VividChartSerializer.IsVividArchive(path)))
+            (inspection?.Kind == ChartArchiveKind.Vivid4Ksp ||
+             await Task.Run(() => VividChartSerializer.IsVividArchive(path))))
         {
             await OpenVividArchiveAsync(path);
             return;
@@ -31100,7 +33541,8 @@ public sealed class MainWindow : PlatformWindow
                         imported.UnsupportedChartPaths.Count,
                         imported.BrokenChartPaths.Count,
                         displayScaleSettings.UiScale,
-                        displayScaleSettings.FontScale)
+                        displayScaleSettings.FontScale,
+                        inspection?.Summary ?? string.Empty)
                     .ShowDialog<bool>(this);
                 if (open)
                 {
@@ -31606,10 +34048,24 @@ public sealed class MainWindow : PlatformWindow
             pair.Value.IsEnabled = WindowsAvaloniaEditorInputPolicy.CanUseTimelineTool(session, pair.Key);
             if (pair.Key is TimelineTool.VividBackgroundEdit or TimelineTool.VividBackgroundNodeCreate)
                 pair.Value.IsVisible = session?.Document.IsVivid4Ksp == true;
+            // RM-only quick tools are hidden until the chart is explicitly in
+            // RM Free mode; this prevents accidental 4KSP/key→RM conversion
+            // from the quick toolbar (折叠/左滑/右滑).
+            if (pair.Key is TimelineTool.RmFlickLeft or TimelineTool.RmFlickRight or TimelineTool.RmSlide)
+                pair.Value.IsVisible = session?.Document.IsRmFree == true;
             ApplyQuickPaletteModeState(pair.Value, selected);
             AutomationProperties.SetHelpText(
                 pair.Value,
                 selected ? "当前编辑工具" : "可切换编辑工具");
+        }
+        if (quickVsmMarkersButton != null)
+        {
+            var showMarkersToggle = session?.Document.IsVivid4Ksp == true;
+            quickVsmMarkersButton.IsVisible = showMarkersToggle;
+            quickVsmMarkersButton.IsEnabled = showMarkersToggle;
+            if (quickVsmMarkersLabel != null)
+                quickVsmMarkersLabel.Text = timeline.ShowVsmEffectMarkers ? "SV/FX 开" : "SV/FX 关";
+            ApplyQuickPaletteModeState(quickVsmMarkersButton, timeline.ShowVsmEffectMarkers);
         }
     }
 

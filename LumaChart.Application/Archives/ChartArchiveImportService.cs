@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.IO.Compression;
+using System.Text.Json;
 
 namespace LumaChart.Application.Archives;
 
@@ -7,9 +8,135 @@ namespace LumaChart.Application.Archives;
 /// Safely extracts Malody and osu! chart archives into a new directory owned by
 /// the caller's workspace. The service has no UI or platform-framework dependency.
 /// </summary>
+public enum ChartArchiveKind
+{
+    Unknown,
+    MalodyKey,
+    Mode7RmFree,
+    Mode7Other,
+    Vivid4Ksp,
+    Osu
+}
+
+public sealed record ChartArchiveInspection(
+    ChartArchiveKind Kind,
+    string Summary,
+    int VscCount,
+    int McCount,
+    int OsuCount,
+    int Mode7Count,
+    int Mode7RmFreeCount,
+    bool HasAudio,
+    bool HasVideo);
+
 public static class ChartArchiveImportService
 {
     public const int MaximumFileEntries = 16_384;
+
+    /// <summary>Detect the chart modes inside an MCZ/OSZ before importing.</summary>
+    public static ChartArchiveInspection InspectArchive(string archivePath)
+    {
+        archivePath = Path.GetFullPath(archivePath);
+        var extension = Path.GetExtension(archivePath);
+        if (extension.Equals(".osz", StringComparison.OrdinalIgnoreCase))
+            return new ChartArchiveInspection(ChartArchiveKind.Osu, "osu! 谱包（.osz）", 0, 0, 1, 0, 0, false, false);
+        if (!extension.Equals(".mcz", StringComparison.OrdinalIgnoreCase))
+            return new ChartArchiveInspection(ChartArchiveKind.Unknown, "未知谱包格式", 0, 0, 0, 0, 0, false, false);
+        try
+        {
+            using var archive = ZipFile.OpenRead(archivePath);
+            var vsc = 0;
+            var vsm = 0;
+            var mc = 0;
+            var osu = 0;
+            var mode7 = 0;
+            var mode7Rm = 0;
+            var audio = false;
+            var video = false;
+            foreach (var entry in archive.Entries)
+            {
+                if (string.IsNullOrWhiteSpace(entry.Name)) continue;
+                var entryExtension = Path.GetExtension(entry.Name);
+                if (entryExtension.Equals(".vsc", StringComparison.OrdinalIgnoreCase)) vsc++;
+                else if (entryExtension.Equals(".vsm", StringComparison.OrdinalIgnoreCase)) vsm++;
+                else if (entryExtension.Equals(".osu", StringComparison.OrdinalIgnoreCase)) osu++;
+                else if (entryExtension.Equals(".mc", StringComparison.OrdinalIgnoreCase))
+                {
+                    mc++;
+                    try
+                    {
+                        using var stream = entry.Open();
+                        using var document = JsonDocument.Parse(stream);
+                        var root = document.RootElement;
+                        var mode = 0;
+                        if (root.TryGetProperty("meta", out var meta) &&
+                            meta.ValueKind == JsonValueKind.Object &&
+                            meta.TryGetProperty("mode", out var modeValue) &&
+                            modeValue.TryGetInt32(out var parsedMode))
+                            mode = parsedMode;
+                        if (mode == 7)
+                        {
+                            mode7++;
+                            if (root.TryGetProperty("note", out var notes) && notes.ValueKind == JsonValueKind.Array)
+                            {
+                                var playable = 0;
+                                var freeRm = true;
+                                foreach (var note in notes.EnumerateArray())
+                                {
+                                    if (note.ValueKind != JsonValueKind.Object) continue;
+                                    var type = 0;
+                                    if (note.TryGetProperty("type", out var typeValue)) typeValue.TryGetInt32(out type);
+                                    if (type == 1 && note.TryGetProperty("sound", out _)) continue;
+                                    if (type is not (0 or 5 or 7 or 2048) ||
+                                        !note.TryGetProperty("x", out _) ||
+                                        !note.TryGetProperty("w", out _))
+                                    {
+                                        freeRm = false;
+                                        break;
+                                    }
+                                    playable++;
+                                }
+                                if (freeRm && playable > 0) mode7Rm++;
+                            }
+                        }
+                    }
+                    catch { }
+                }
+                else if (entryExtension.Equals(".mp3", StringComparison.OrdinalIgnoreCase) ||
+                         entryExtension.Equals(".ogg", StringComparison.OrdinalIgnoreCase) ||
+                         entryExtension.Equals(".wav", StringComparison.OrdinalIgnoreCase) ||
+                         entryExtension.Equals(".m4a", StringComparison.OrdinalIgnoreCase))
+                    audio = true;
+                else if (entryExtension.Equals(".mp4", StringComparison.OrdinalIgnoreCase) ||
+                         entryExtension.Equals(".webm", StringComparison.OrdinalIgnoreCase))
+                    video = true;
+            }
+            if (vsc > 0)
+                return new ChartArchiveInspection(ChartArchiveKind.Vivid4Ksp,
+                    $"4KSP (vivid/stasis)：{vsc} 个 .vsc" + (vsm > 0 ? $"、{vsm} 个 .vsm" : string.Empty),
+                    vsc, mc, osu, mode7, mode7Rm, audio, video);
+            if (mode7Rm > 0)
+                return new ChartArchiveInspection(ChartArchiveKind.Mode7RmFree,
+                    $"mode 7 RM Free：{mode7Rm} 张 RM 谱面" + (mc > mode7Rm ? $"（另有 {mc - mode7Rm} 个 .mc）" : string.Empty),
+                    vsc, mc, osu, mode7, mode7Rm, audio, video);
+            if (mode7 > 0)
+                return new ChartArchiveInspection(ChartArchiveKind.Mode7Other,
+                    $"mode 7 非 RM Free：{mode7} 个 .mc（可能不是 Free RM）",
+                    vsc, mc, osu, mode7, mode7Rm, audio, video);
+            if (mc > 0)
+                return new ChartArchiveInspection(ChartArchiveKind.MalodyKey,
+                    $"Malody Key / 普通 .mc：{mc} 个",
+                    vsc, mc, osu, mode7, mode7Rm, audio, video);
+            if (osu > 0)
+                return new ChartArchiveInspection(ChartArchiveKind.Osu, $"osu! 谱面：{osu} 个 .osu", vsc, mc, osu, mode7, mode7Rm, audio, video);
+            return new ChartArchiveInspection(ChartArchiveKind.Unknown,
+                "未发现 .vsc / .mc / .osu 谱面", vsc, mc, osu, mode7, mode7Rm, audio, video);
+        }
+        catch (Exception exception)
+        {
+            return new ChartArchiveInspection(ChartArchiveKind.Unknown, "谱包检测失败：" + exception.Message, 0, 0, 0, 0, 0, false, false);
+        }
+    }
     public const long MaximumSingleFileBytes = 2L * 1024 * 1024 * 1024;
     public const long MaximumExpandedBytes = 8L * 1024 * 1024 * 1024;
     public const double MaximumCompressionRatio = 200d;

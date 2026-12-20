@@ -12,6 +12,21 @@
     <AvaloniaResource Include="Assets\app-icon.png"
                       Link="Assets\app-icon.png" />
     <None Include="server-endpoint.txt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\MalodyVideoSync\README.md"
+          Link="VideoPlugin\README.md"
+          CopyToOutputDirectory="PreserveNewest"
+          CopyToPublishDirectory="PreserveNewest" />
+    <None Include="..\MalodyVideoSync\bin\Release\LumaVideoSync.Plugin.dll"
+          Condition="Exists('..\MalodyVideoSync\bin\Release\LumaVideoSync.Plugin.dll')"
+          Link="VideoPlugin\LumaVideoSync.Plugin.dll"
+          CopyToOutputDirectory="PreserveNewest"
+          CopyToPublishDirectory="PreserveNewest" />
+    <!-- Bundled BepInEx 6.0.0-be.785 IL2CPP runtime: one-click installer
+         copies BepInEx + LumaVideoSync into MalodyV without a separate setup. -->
+    <None Include="VideoPlugin\BepInEx\**\*"
+          Link="VideoPlugin\BepInEx\%(RecursiveDir)%(Filename)%(Extension)"
+          CopyToOutputDirectory="PreserveNewest"
+          CopyToPublishDirectory="PreserveNewest" />
     <None Include="..\README.md"
           Link="README.md"
           CopyToOutputDirectory="PreserveNewest"
@@ -70,7 +85,7 @@
     <!-- The fork suffix is allowed on Version (it becomes InformationalVersion)
          but not on AssemblyVersion / FileVersion, which .NET requires to be
          plain numeric. Those two stay at the upstream 1.3.0.0. -->
-    <Version>1.3.0.0-wildcanyon.0.1</Version>
+    <Version>1.3.0.0-wildcanyon.0.2.0</Version>
     <AssemblyVersion>1.3.0.0</AssemblyVersion>
     <FileVersion>1.3.0.0</FileVersion>
   </PropertyGroup>

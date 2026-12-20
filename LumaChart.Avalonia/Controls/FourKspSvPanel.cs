@@ -7,6 +7,7 @@ using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
+using Avalonia.Threading;
 using LumaChart.Application.Editing;
 using LumaChart.Avalonia.Infrastructure;
 using LumaChart.Core.Models;
@@ -40,8 +41,32 @@ internal sealed class FourKspSvPanel : UserControl
     private readonly VsmSvCurveSurface curve = new();
     private readonly ListBox list = new();
     private readonly ObservableCollection<string> items = [];
-    private readonly ComboBox modTypeCombo = new();
-    private readonly ComboBox easingCombo = new();
+    private readonly LumaComboBox modTypeCombo = new();
+    private readonly LumaComboBox easingCombo = new();
+    private readonly TextBlock modTypeDisplay = new();
+    private readonly TextBlock easingDisplay = new();
+    private readonly Button helpButton;
+    private readonly Border helpPanel;
+    private readonly LumaComboBox helpCategoryCombo = new();
+    private readonly TextBlock helpCategoryDisplay = new();
+    private readonly StackPanel helpBodyHost = new() { Spacing = 5 };
+    private readonly ScrollViewer helpScroller = new();
+    private readonly CheckBox followRedlineToggle = new();
+    private readonly TextBox referenceBox = new();
+    private readonly TextBlock referenceStatusText = new();
+    private readonly Button parseReferenceButton;
+    private readonly Button addTemplateButton;
+    private readonly List<SvTemplateRow> referenceRows = [];
+
+    private sealed record SvTemplateRow(double Beat, double DurationBeats, string Easing, double Value1, double Value2, string ModName);
+
+    private const string HelpQuick = "快速上手";
+    private const string HelpWhat = "velocity 是什么";
+    private const string HelpRules = "行格式与规则";
+    private const string HelpRecipes = "常用配方（可复制）";
+    private const string HelpCompare = "velocity 与 scrollspeed";
+    private const string HelpEditor = "本页操作与 .vsv";
+    private static readonly string[] HelpCategories = [HelpQuick, HelpWhat, HelpRules, HelpRecipes, HelpCompare, HelpEditor];
     private readonly TextBox startBeatBox = new();
     private readonly TextBox durationBox = new();
     private readonly TextBox startValueBox = new();
@@ -95,6 +120,61 @@ internal sealed class FourKspSvPanel : UserControl
         takeRedlineButton = MakeButton("取红线", "Inspector.KspSv.TakeRedline");
         importVsvButton = MakeButton("导入 .vsv", "Inspector.KspSv.ImportVsv");
         exportVsvButton = MakeButton("导出 .vsv", "Inspector.KspSv.ExportVsv");
+        helpButton = MakeButton("帮助：velocity 是什么 / 用法", "Inspector.KspSv.HelpToggle");
+        helpCategoryCombo.ItemsSource = HelpCategories;
+        helpCategoryCombo.SelectedIndex = 0;
+        helpCategoryCombo.HorizontalAlignment = HorizontalAlignment.Stretch;
+        StyleInput(helpCategoryCombo);
+        AutomationProperties.SetAutomationId(helpCategoryCombo, "Inspector.KspSv.HelpCategory");
+        helpCategoryCombo.SelectionChanged += (_, _) =>
+        {
+            if (loading) return;
+            UpdateComboDisplays();
+            PopulateHelp(helpCategoryCombo.SelectedItem as string ?? HelpQuick);
+        };
+        helpScroller.MaxHeight = 380;
+        helpScroller.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+        helpScroller.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
+        helpScroller.Content = helpBodyHost;
+        var helpRoot = new Grid { RowDefinitions = new RowDefinitions("Auto,*"), RowSpacing = 6 };
+        AutomationProperties.SetAutomationId(helpCategoryDisplay, "Inspector.KspSv.HelpCategoryDisplay");
+        helpRoot.Children.Add(WrapCombo(helpCategoryCombo, helpCategoryDisplay));
+        Grid.SetRow(helpScroller, 1);
+        helpRoot.Children.Add(helpScroller);
+        helpPanel = new Border
+        {
+            IsVisible = false,
+            Background = new SolidColorBrush(Color.Parse("#12161A")),
+            BorderBrush = StrokeBrush,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(3),
+            Padding = new Thickness(8, 6),
+            Child = helpRoot
+        };
+        AutomationProperties.SetAutomationId(helpPanel, "Inspector.KspSv.HelpPanel");
+        helpButton.Click += (_, _) =>
+        {
+            helpPanel.IsVisible = !helpPanel.IsVisible;
+            if (helpPanel.IsVisible) PopulateHelp(helpCategoryCombo.SelectedItem as string ?? HelpQuick);
+        };
+
+        parseReferenceButton = MakeButton("识别并填入字段", "Inspector.KspSv.ParseReference");
+        addTemplateButton = MakeButton("按模板加入（起始拍起）", "Inspector.KspSv.AddTemplate");
+        parseReferenceButton.Click += (_, _) => ParseReference(fillFields: true);
+        addTemplateButton.Click += (_, _) => AddTemplateFromReference();
+
+        followRedlineToggle.Content = "起始拍跟随红线（与 VSM 页一致，红线移动时自动更新）";
+        followRedlineToggle.FontSize = 10.5 * this.fontScale;
+        followRedlineToggle.IsChecked = true;
+        AutomationProperties.SetAutomationId(followRedlineToggle, "Inspector.KspSv.FollowRedline");
+        followRedlineToggle.IsCheckedChanged += (_, _) =>
+        {
+            if (loading) return;
+            if (followRedlineToggle.IsChecked == true)
+                startBeatBox.Text = FormatBeat(currentBeat);
+            else if (SelectedMod is { } selected)
+                startBeatBox.Text = FormatBeat(BeatOf(selected.Time));
+        };
         addButton.Click += (_, _) => AddSegment();
         updateButton.Click += (_, _) => UpdateSelected();
         deleteButton.Click += (_, _) => DeleteSelected();
@@ -104,6 +184,8 @@ internal sealed class FourKspSvPanel : UserControl
         exportVsvButton.Click += async (_, _) => await ExportVsvAsync();
 
         Content = BuildContent();
+        UpdateComboDisplays();
+        PopulateHelp(HelpQuick);
         curve.BeatClicked += beat =>
         {
             startBeatBox.Text = FormatBeat(beat);
@@ -161,6 +243,16 @@ internal sealed class FourKspSvPanel : UserControl
         {
             loading = false;
         }
+        loading = true;
+        try
+        {
+            modTypeCombo.SelectedIndex = modName == VsmSvFile.ScrollSpeedModName ? 1 : 0;
+        }
+        finally
+        {
+            loading = false;
+        }
+        UpdateComboDisplays();
         RefreshFromChart(-1);
         statusText.Text = "修改会立即写回 .vsm（Ctrl+Z 可撤销）。";
     }
@@ -169,6 +261,8 @@ internal sealed class FourKspSvPanel : UserControl
     {
         if (!double.IsFinite(beat)) return;
         currentBeat = Math.Max(0, beat);
+        if (followRedlineToggle.IsChecked == true && !startBeatBox.IsFocused)
+            startBeatBox.Text = FormatBeat(currentBeat);
         UpdateSummary();
         RebuildCurve();
     }
@@ -187,6 +281,14 @@ internal sealed class FourKspSvPanel : UserControl
 
     private void OnSessionChanged(object? sender, EventArgs e)
     {
+        // Save verification calls TryMarkSaved on a thread-pool continuation;
+        // EditorSession.Changed is therefore not guaranteed to arrive on the UI
+        // thread. Touch Avalonia controls only after marshalling.
+        if (!Dispatcher.UIThread.CheckAccess())
+        {
+            Dispatcher.UIThread.Post(() => OnSessionChanged(sender, e));
+            return;
+        }
         if (busy || loading) return;
         var session = sessionProvider();
         if (session == null) return;
@@ -207,14 +309,46 @@ internal sealed class FourKspSvPanel : UserControl
 
         body.Children.Add(new TextBlock
         {
-            Text = "4KSPSV：在红线处加一段变速（类似 Malody 的 SV 点：时长 0 = 瞬时切速；有时长则按缓动从起速渐变到止速）。",
+            Text = "4KSPSV：在红线处加一段变速；按「起始拍 → 结束拍」填写区间（两拍相同为瞬时切速，结束拍更晚则按缓动渐变）。",
             Foreground = MutedBrush,
             FontSize = 10 * fontScale,
             TextWrapping = TextWrapping.Wrap
         });
 
+        body.Children.Add(helpButton);
+        body.Children.Add(helpPanel);
+
+        body.Children.Add(new TextBlock
+        {
+            Text = "参考栏：把帮助里的示例复制到这里 →「识别并填入字段」；设好起始拍后「按模板加入」会按原始拍间隔加入全部行（模板化，同 VSM 页）。",
+            Foreground = MutedBrush,
+            FontSize = 10 * fontScale,
+            TextWrapping = TextWrapping.Wrap
+        });
+        referenceBox.AcceptsReturn = true;
+        referenceBox.TextWrapping = TextWrapping.NoWrap;
+        referenceBox.MinHeight = 56;
+        referenceBox.MaxHeight = 100;
+        referenceBox.FontFamily = new FontFamily("Consolas, Cascadia Mono, monospace");
+        referenceBox.FontSize = 11;
+        StyleInput(referenceBox);
+        referenceBox.PlaceholderText = "例如：\nX,1,linear,1,2,velocity,-1\nX+1,0.5,outCubic,2,1,velocity,-1";
+        AutomationProperties.SetAutomationId(referenceBox, "Inspector.KspSv.Reference");
+        body.Children.Add(referenceBox);
+        var referenceButtons = new WrapPanel { Orientation = Orientation.Horizontal };
+        parseReferenceButton.Margin = new Thickness(0, 0, 5, 4);
+        addTemplateButton.Margin = new Thickness(0, 0, 5, 4);
+        referenceButtons.Children.Add(parseReferenceButton);
+        referenceButtons.Children.Add(addTemplateButton);
+        body.Children.Add(referenceButtons);
+        referenceStatusText.Foreground = AccentBrush;
+        referenceStatusText.FontSize = 10 * fontScale;
+        referenceStatusText.TextWrapping = TextWrapping.Wrap;
+        referenceStatusText.Text = "参考栏为空：可从帮助的「常用配方」卡片点「复制到参考栏」。";
+        body.Children.Add(referenceStatusText);
+
         modTypeCombo.ItemsSource = new[] { "velocity", "scrollspeed" };
-        modTypeCombo.SelectedIndex = 0;
+        modTypeCombo.SelectedIndex = modName == VsmSvFile.ScrollSpeedModName ? 1 : 0;
         modTypeCombo.HorizontalAlignment = HorizontalAlignment.Stretch;
         StyleInput(modTypeCombo);
         AutomationProperties.SetAutomationId(modTypeCombo, "Inspector.KspSv.Type");
@@ -225,9 +359,10 @@ internal sealed class FourKspSvPanel : UserControl
             if (string.IsNullOrWhiteSpace(next) || next == modName) return;
             modName = next;
             RefreshFromChart(-1);
+            UpdateComboDisplays();
             statusText.Text = $"已切换到 {modName} SV 段。";
         };
-        body.Children.Add(Field("SV 参数（4KSP 速度字段）", modTypeCombo));
+        body.Children.Add(Field("SV 参数（4KSP 速度字段）", WrapCombo(modTypeCombo, modTypeDisplay)));
 
         AutomationProperties.SetAutomationId(curve, "Inspector.KspSv.Curve");
         body.Children.Add(curve);
@@ -290,15 +425,295 @@ internal sealed class FourKspSvPanel : UserControl
         };
     }
 
+    private static Control WrapCombo(ComboBox combo, TextBlock display)
+    {
+        var background = new SolidColorBrush(Color.Parse("#171C20"));
+        combo.Background = background;
+        display.Background = background;
+        display.Foreground = TextBrush;
+        display.FontSize = 12;
+        display.VerticalAlignment = VerticalAlignment.Center;
+        display.Margin = new Thickness(8, 4, 28, 4);
+        display.TextTrimming = TextTrimming.CharacterEllipsis;
+        display.IsHitTestVisible = false;
+        return new Grid { Children = { combo, display } };
+    }
+
+    private void UpdateComboDisplays()
+    {
+        modTypeDisplay.Text = modName;
+        easingDisplay.Text = easingCombo.SelectedItem as string ?? "linear";
+        helpCategoryDisplay.Text = helpCategoryCombo.SelectedItem as string ?? HelpQuick;
+        // Keep the real selection in sync with the displayed mod type (chart
+        // load, tab switch, or session refresh).
+        var index = modName == VsmSvFile.ScrollSpeedModName ? 1 : 0;
+        if (modTypeCombo.SelectedIndex != index)
+        {
+            var wasLoading = loading;
+            loading = true;
+            try { modTypeCombo.SelectedIndex = index; }
+            finally { loading = wasLoading; }
+        }
+    }
+
+    private Control HelpCard(string? title, string body, string? footer = null)
+    {
+        var panel = new StackPanel { Spacing = 2 };
+        if (!string.IsNullOrEmpty(title))
+            panel.Children.Add(new TextBlock
+            {
+                Text = title, FontSize = 11 * fontScale, FontWeight = FontWeight.SemiBold,
+                Foreground = TextBrush, TextWrapping = TextWrapping.Wrap
+            });
+        panel.Children.Add(new TextBlock
+        {
+            Text = body, FontSize = 10.3 * fontScale, Foreground = MutedBrush,
+            TextWrapping = TextWrapping.Wrap, LineHeight = 15.5
+        });
+        if (!string.IsNullOrEmpty(footer))
+            panel.Children.Add(new TextBlock
+            {
+                Text = footer, FontSize = 9.8 * fontScale, Foreground = AccentBrush, TextWrapping = TextWrapping.Wrap
+            });
+        var examples = ExtractReferenceLines(body);
+        if (examples.Count > 0)
+        {
+            var copy = MakeButton($"复制到参考栏（{examples.Count} 行）", "Inspector.KspSv.HelpCopyExample");
+            copy.Margin = new Thickness(0, 3, 0, 0);
+            copy.HorizontalAlignment = HorizontalAlignment.Left;
+            copy.Click += (_, _) =>
+            {
+                referenceBox.Text = string.Join("\n", examples);
+                ParseReference(fillFields: true);
+                referenceStatusText.Text = $"已从帮助复制 {examples.Count} 行到参考栏；" + referenceStatusText.Text;
+            };
+            panel.Children.Add(copy);
+        }
+        return new Border
+        {
+            Background = new SolidColorBrush(Color.Parse("#1A2024")),
+            BorderBrush = StrokeBrush,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(3),
+            Padding = new Thickness(7, 5, 7, 6),
+            Child = panel
+        };
+    }
+
+    private void PopulateHelp(string category)
+    {
+        helpBodyHost.Children.Clear();
+        if (category == HelpQuick)
+        {
+            helpBodyHost.Children.Add(HelpCard("快速上手",
+                "1. 在上方「SV 参数」选择 velocity（推荐）或 scrollspeed。\n2. 起始拍默认跟随红线（与 VSM 页一致）；也可取消勾选后手填，或点「取红线」。\n3. 填起始拍、结束拍、开始速度、结束速度、缓动。两拍相同 = 瞬时切速；结束拍更晚 = 渐变。\n4. 点「＋ 添加」写入；或从「常用配方」帮助卡片点「复制到参考栏」→「识别并填入字段」→ 设好起始拍 →「按模板加入」。\n5. 改动立即写回 VSM，Ctrl+Z 可撤销；「导入/导出 .vsv」仅用于 Custom Gimmicks 模组。"));
+            helpBodyHost.Children.Add(HelpCard("本页字段",
+                "开始/结束速度单位为倍率（1 = 正常）；起始拍与红线同编号；曲线预览显示当前 mod 的流速曲线与选中段范围；列表每行是 chart 中的一行 velocity/scrollspeed。"));
+        }
+        else if (category == HelpWhat)
+        {
+            helpBodyHost.Children.Add(HelpCard("velocity 是什么",
+                "4KSP（vivid/stasis）VSM 的「音符流速倍率」字段。最终下落速度 = 基础流速 × scrollspeed × velocity（默认均为 1）。\n• 1 = 正常速度\n• 2 = 两倍快（间距拉开、下落更快）\n• 0.5 = 一半慢（间距压缩、慢镜头）\n• 0 = 停住（音符滞空，判定照常）\n• 负值 = 倒流 / 倒退（之后写回 1 恢复正常下落）\n\n4KSP 没有 Malody .mc 的 Timing jump/scroll/hs 效果；类 jump 可用短促高速 velocity 脉冲或 yoffset。"));
+            helpBodyHost.Children.Add(HelpCard("velocity 与 scrollspeed",
+                "两者都乘进最终流速，效果相同。velocity 是 4KSP/vivid 的标准常用字段；scrollspeed 为兼容字段。本页上方切换只决定编辑哪一类段，不改写另一种；推荐统一用 velocity。\n分轨流速用 scrollind0–6（只影响对应轨）。"));
+        }
+        else if (category == HelpRules)
+        {
+            helpBodyHost.Children.Add(HelpCard("行格式", "起始拍,时长(拍),缓动,值1,值2,velocity,-1\n• 拍从 0 起（界面起始拍与红线同编号）；时长单位是拍。\n• 时长 = 0：瞬时切速，只取结束值（类似 Malody 的 SV 点）。\n• 时长 > 0：在时长内按缓动从值1 渐变到值2（渐变 SV）。\n• 效果结束后保持最后的值，直到下一个 velocity 段或再次写回 1。\n• 值1 写 573613 可续接同 mod 上一段结束值；_ 表示留空。\n• 重复段：起始:结束:步长，例如 1:4:0.25。"));
+            helpBodyHost.Children.Add(HelpCard("缓动", "31 种：linear、in/out/inOut × Sine、Quad、Cubic、Quart、Quint、Expo、Circ、Back、Elastic、Bounce。时长 0 时缓动无意义。"));
+            helpBodyHost.Children.Add(HelpCard("参考栏占位符", "模板行第一列可写 X、X+0.5：X 代表模板起点（加入时取起始拍），X+0.5 表示相对起点 +0.5 拍，行间原始拍间隔会保留。"));
+        }
+        else if (category == HelpRecipes)
+        {
+            helpBodyHost.Children.Add(HelpCard("加快下落", "1 拍内从 1× 加速到 2×（可按需改成 1→1.4）：\nX,1,linear,1,2,velocity,-1\nX+1,1,linear,2,1,velocity,-1"));
+            helpBodyHost.Children.Add(HelpCard("放慢 / 拉长", "1 拍内 1×→0.5×，保持后再恢复：\nX,1,linear,1,0.5,velocity,-1\nX+2,1,outSine,0.5,1,velocity,-1"));
+            helpBodyHost.Children.Add(HelpCard("急停后恢复", "3 拍内从 0 缓升回 1×（急停滞空）：\nX,3,linear,0,1,velocity,-1"));
+            helpBodyHost.Children.Add(HelpCard("快速倒退再下落", "0.5 拍内降到 -3×（倒流），再 0.5 拍回到 1×：\nX,0.5,outCubic,1,-3,velocity,-1\nX+0.5,0.5,outCubic,-3,1,velocity,-1"));
+            helpBodyHost.Children.Add(HelpCard("类 jump 快进", "0.1 拍内 20→1 倍，额外滚动约 0.95 拍，看起来像瞬移快进：\nX,0.1,linear,20,1,velocity,-1\n公式：额外滚动拍数 ≈ 时长 × (起速+终速)/2 − 时长"));
+            helpBodyHost.Children.Add(HelpCard("scrollspeed 写法", "同样效果，只是 mod 名换成 scrollspeed：\nX,1,linear,1,1.5,scrollspeed,-1"));
+        }
+        else if (category == HelpCompare)
+        {
+            helpBodyHost.Children.Add(HelpCard("velocity vs scrollspeed",
+                "• 效果：最终流速 = 基础 × scrollspeed × velocity，两者相乘叠加；单独使用时等价。\n• 身份：velocity 是 vivid/stasis/4KSP VSM 的标准常用字段；scrollspeed 是兼容字段。\n• 本页切换：只改变正在编辑/显示哪一类段（velocity 列表或 scrollspeed 列表），不会互相改写；新段写入当前选择的名字。\n• 推荐：统一使用 velocity；需要分轨差速用 scrollind0–6（主轨 0–3、bumper 轨 4–6）。"));
+        }
+        else if (category == HelpEditor)
+        {
+            helpBodyHost.Children.Add(HelpCard("本页操作",
+                "• 列表选择一段 → 查看/修改起始拍、时长、起止速度、缓动 →「更新所选」。\n• 「取红线」把起始拍设为当前红线拍；起始拍默认跟随红线，取消勾选可固定手填。\n• 「＋ 添加」在起始拍处写入新段；「删除所选」删除一段；「清空 SV」清空当前 mod 类型。\n• 参考栏支持多行模板：识别/填入/按模板加入，自动补足拍间隔。\n• 改动立即写回 .vsm，可 Ctrl+Z 撤销。"));
+            helpBodyHost.Children.Add(HelpCard(".vsv 导入导出", "仅用于 vivid/stasis 的 Custom Gimmicks 模组（addVelo / addVeloTween），4KSP 谱面本体使用 velocity 段。"));
+            helpBodyHost.Children.Add(HelpCard("4KSP 的 Jump 限制", "4KSP 不支持 Malody .mc 的 Timing jump/scroll/hs 效果，请用 velocity 脉冲（类 jump）或 yoffset 位移替代。"));
+        }
+    }
+
+    private static bool TryParseSvBeat(string token, out double beat)
+    {
+        beat = 0;
+        var text = (token ?? "").Trim();
+        if (text.Length == 0) return false;
+        if (text[0] is 'X' or 'x')
+        {
+            beat = 0;
+            var rest = text[1..].Trim();
+            if (rest.Length == 0) return true;
+            if (double.TryParse(rest, NumberStyles.Float, Inv, out var delta) && double.IsFinite(delta))
+            {
+                beat = delta;
+                return true;
+            }
+            return false;
+        }
+        return VividBeatPoint.TryParse(text, out beat);
+    }
+
+    private static List<string> ExtractReferenceLines(string text)
+    {
+        var result = new List<string>();
+        foreach (var raw in (text ?? "").Split('\n'))
+        {
+            var line = raw.Trim().TrimEnd(';', '；', '。', ' ');
+            if (line.Length == 0 || line.StartsWith('#') || line.StartsWith("//")) continue;
+            var parts = line.Split(',');
+            if (parts.Length != 7) continue;
+            if (!TryParseSvBeat(parts[0], out var beat)) continue;
+            if (!double.TryParse(parts[1].Trim(), NumberStyles.Float, Inv, out var duration) ||
+                !double.IsFinite(duration) || duration < 0) continue;
+            var easing = parts[2].Trim();
+            if (!VsmCatalog.Easings.Contains(easing, StringComparer.Ordinal)) continue;
+            if (!double.TryParse(parts[3].Trim(), NumberStyles.Float, Inv, out var v1) ||
+                !double.IsFinite(v1) || Math.Abs(v1) > 100) continue;
+            if (!double.TryParse(parts[4].Trim(), NumberStyles.Float, Inv, out var v2) ||
+                !double.IsFinite(v2) || Math.Abs(v2) > 100) continue;
+            var mod = parts[5].Trim();
+            if (mod is not (VsmSvFile.VelocityModName or VsmSvFile.ScrollSpeedModName)) continue;
+            if (!int.TryParse(parts[6].Trim(), NumberStyles.Integer, Inv, out var proxy)) continue;
+            result.Add(string.Create(Inv,
+                $"{beat.ToString("0.#####", Inv)},{duration.ToString("0.#####", Inv)},{easing},{v1.ToString("0.#####", Inv)},{v2.ToString("0.#####", Inv)},{mod},{proxy}"));
+        }
+        return result;
+    }
+
+    private bool ParseReference(bool fillFields)
+    {
+        referenceRows.Clear();
+        var lines = ExtractReferenceLines(referenceBox.Text ?? "");
+        if (lines.Count == 0)
+        {
+            referenceStatusText.Text = "参考栏中没有识别到 velocity/scrollspeed 行（格式：拍,时长,缓动,值1,值2,velocity,-1；首列可用 X 或 X+0.5）。";
+            return false;
+        }
+        foreach (var line in lines)
+        {
+            var parts = line.Split(',');
+            if (!TryParseSvBeat(parts[0], out var beat)) continue;
+            double.TryParse(parts[1], NumberStyles.Float, Inv, out var duration);
+            double.TryParse(parts[3], NumberStyles.Float, Inv, out var v1);
+            double.TryParse(parts[4], NumberStyles.Float, Inv, out var v2);
+            referenceRows.Add(new SvTemplateRow(beat, duration, parts[2], v1, v2, parts[5]));
+        }
+        referenceRows.Sort((a, b) => a.Beat.CompareTo(b.Beat));
+        if (referenceRows.Count == 0)
+        {
+            referenceStatusText.Text = "参考栏中没有识别到有效的 velocity/scrollspeed 行。";
+            return false;
+        }
+        var firstRow = referenceRows[0];
+        var lastRow = referenceRows[^1];
+        var mods = string.Join("、", referenceRows.Select(r => r.ModName).Distinct(StringComparer.Ordinal));
+        referenceStatusText.Text = $"已识别 {referenceRows.Count} 行（拍 {firstRow.Beat:0.###} → {lastRow.Beat:0.###}，mod：{mods}）。";
+        if (fillFields)
+        {
+            loading = true;
+            try
+            {
+                if (!string.Equals(modName, firstRow.ModName, StringComparison.Ordinal))
+                {
+                    modName = firstRow.ModName;
+                    modTypeCombo.SelectedIndex = modName == VsmSvFile.ScrollSpeedModName ? 1 : 0;
+                    UpdateComboDisplays();
+                    RefreshFromChart(-1);
+                }
+                if (followRedlineToggle.IsChecked != true)
+                    startBeatBox.Text = FormatBeat(firstRow.Beat);
+                durationBox.Text = VividBeatPoint.Format(firstRow.Beat + firstRow.DurationBeats);
+                startValueBox.Text = VsmText.FormatValue(firstRow.Value1);
+                endValueBox.Text = VsmText.FormatValue(firstRow.Value2);
+                if (!easingItems.Contains(firstRow.Easing)) easingItems.Add(firstRow.Easing);
+                easingCombo.SelectedIndex = easingItems.IndexOf(firstRow.Easing);
+                easingCombo.SelectedItem = firstRow.Easing;
+                UpdateComboDisplays();
+            }
+            finally
+            {
+                loading = false;
+            }
+            referenceStatusText.Text += " 已把第 1 行填入下方字段；设好起始拍后点「按模板加入」（全部 " +
+                                        referenceRows.Count + " 行按原始拍间隔加入）。";
+        }
+        return true;
+    }
+
+    private void AddTemplateFromReference()
+    {
+        if (chart == null)
+        {
+            referenceStatusText.Text = "当前不是可编辑的 4KSP 谱面。";
+            return;
+        }
+        if (!ParseReference(fillFields: false)) return;
+        if (!WindowsBeatDisplayFormat.TryParse(startBeatBox.Text, out var parsedStart))
+        {
+            referenceStatusText.Text = "起始拍格式不对：可写 " + FormatBeat(0) + " 或十进制拍号。";
+            return;
+        }
+        var session = hookedSession ?? sessionProvider();
+        if (session == null || session.IsReadOnly || !session.CanEditNotes)
+        {
+            referenceStatusText.Text = "当前谱面为只读或没有编辑权限，未加入。";
+            return;
+        }
+        var anchorBeat = parsedStart.Value;
+        var firstBeat = referenceRows[0].Beat;
+        var added = new List<VsmMod>();
+        try
+        {
+            foreach (var row in referenceRows)
+            {
+                var beat = anchorBeat + (row.Beat - firstBeat);
+                var startMs = MsOf(beat);
+                var durationMs = Math.Max(0, MsOf(beat + row.DurationBeats) - startMs);
+                var mod = durationMs <= 0.01
+                    ? VsmSvFile.CreatePoint(startMs, row.Value2, row.ModName)
+                    : VsmSvFile.CreateTween(startMs, durationMs, row.Value1, row.Value2, row.Easing, row.ModName);
+                chart.Mods.Add(mod);
+                added.Add(mod);
+            }
+            if (!string.Equals(modName, referenceRows[0].ModName, StringComparison.Ordinal))
+            {
+                modName = referenceRows[0].ModName;
+                modTypeCombo.SelectedIndex = modName == VsmSvFile.ScrollSpeedModName ? 1 : 0;
+                UpdateComboDisplays();
+            }
+            Commit(selectMod: added[0]);
+            referenceStatusText.Text = $"已按模板加入 {added.Count} 段 {string.Join("/", added.Select(m => m.ModName).Distinct())}：起始拍 {FormatBeat(anchorBeat)}，拍跨度 {referenceRows[^1].Beat - firstBeat:0.###}（原始间隔与数据保留；Ctrl+Z 可撤销）。";
+            statusText.Text = referenceStatusText.Text;
+        }
+        catch (Exception exception)
+        {
+            referenceStatusText.Text = "按模板加入失败：" + exception.Message;
+        }
+    }
+
     private void BuildEditor(StackPanel panel)
     {
+        panel.Children.Add(followRedlineToggle);
         var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,8,*") };
         var startRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 4 };
         startRow.Children.Add(startBeatBox);
         Grid.SetColumn(takeRedlineButton, 1);
         startRow.Children.Add(takeRedlineButton);
-        var startField = Field("起始拍（与红线同编号）", startRow);
-        var durationField = Field("时长（拍）", durationBox);
+        var startField = Field("起始拍（拍到拍）", startRow);
+        var durationField = Field("结束拍（拍到拍）", durationBox);
         Grid.SetColumn(durationField, 2);
         grid.Children.Add(startField);
         grid.Children.Add(durationField);
@@ -316,7 +731,8 @@ internal sealed class FourKspSvPanel : UserControl
         StyleInput(easingCombo);
         easingCombo.MaxDropDownHeight = 220;
         AutomationProperties.SetAutomationId(easingCombo, "Inspector.KspSv.Easing");
-        panel.Children.Add(Field("缓动（时长 > 0 时生效）", easingCombo));
+        easingCombo.SelectionChanged += (_, _) => UpdateComboDisplays();
+        panel.Children.Add(Field("缓动（时长 > 0 时生效）", WrapCombo(easingCombo, easingDisplay)));
 
         foreach (var box in new[] { startBeatBox, durationBox, startValueBox, endValueBox })
         {
@@ -324,12 +740,14 @@ internal sealed class FourKspSvPanel : UserControl
             box.HorizontalAlignment = HorizontalAlignment.Stretch;
         }
         AutomationProperties.SetAutomationId(startBeatBox, "Inspector.KspSv.StartBeat");
-        AutomationProperties.SetAutomationId(durationBox, "Inspector.KspSv.Duration");
+        AutomationProperties.SetAutomationId(durationBox, "Inspector.KspSv.EndBeat");
+        durationBox.PlaceholderText = "结束拍 如 235,1/4";
+        startBeatBox.PlaceholderText = "起始拍 如 234,1/2";
         AutomationProperties.SetAutomationId(startValueBox, "Inspector.KspSv.StartValue");
         AutomationProperties.SetAutomationId(endValueBox, "Inspector.KspSv.EndValue");
         startValueBox.Text = "1";
         endValueBox.Text = "2";
-        durationBox.Text = "1";
+        durationBox.Text = "1"; // overwritten as end beat when a segment is selected
 
         var buttons = new WrapPanel { Orientation = Orientation.Horizontal };
         foreach (var b in new[] { addButton, updateButton, deleteButton, clearButton })
@@ -348,7 +766,7 @@ internal sealed class FourKspSvPanel : UserControl
         panel.Children.Add(new Border { Height = 1, Background = StrokeBrush, Opacity = .6, Margin = new Thickness(0, 2) });
         panel.Children.Add(new TextBlock
         {
-            Text = "Malody 风格瞬时点：时长填 0（开始/结束速度相同）；连续渐变：时长 > 0 并选缓动。",
+            Text = "起止拍相同表示瞬时切速；结束拍更晚时按缓动在区间内渐变。VSM 文件内部仍保存为起始拍+时长。",
             Foreground = MutedBrush,
             FontSize = 10 * fontScale,
             TextWrapping = TextWrapping.Wrap
@@ -414,7 +832,7 @@ internal sealed class FourKspSvPanel : UserControl
         timing.MillisecondsToBeat(Math.Clamp(milliseconds, 0, 1e12)).Value;
 
     private static string FormatBeat(double storedBeat) =>
-        WindowsBeatDisplayFormat.Format(BeatPosition.FromDouble(Math.Max(0, storedBeat)));
+        VividBeatPoint.Format(Math.Max(0, storedBeat));
 
     private void UpdateRange(ChartDocument document)
     {
@@ -526,15 +944,19 @@ internal sealed class FourKspSvPanel : UserControl
             }
             var startBeat = BeatOf(mod.Time);
             var endBeat = BeatOf(mod.Time + Math.Max(0, mod.Duration));
-            startBeatBox.Text = FormatBeat(startBeat);
-            durationBox.Text = VsmText.FormatNumber(Math.Max(0, endBeat - startBeat));
+            startBeatBox.Text = followRedlineToggle.IsChecked == true
+                ? FormatBeat(currentBeat)
+                : FormatBeat(startBeat);
+            durationBox.Text = FormatBeat(endBeat);
             startValueBox.Text = VsmText.FormatValue(mod.Value1);
             endValueBox.Text = VsmText.FormatValue(mod.Value2);
             if (!easingItems.Contains(mod.Easing)) easingItems.Add(mod.Easing);
             easingCombo.ItemsSource = null;
             easingCombo.ItemsSource = easingItems;
+            easingCombo.SelectedIndex = easingItems.IndexOf(mod.Easing);
             easingCombo.SelectedItem = mod.Easing;
-            selectedText.Text = $"选中：{FormatBeat(startBeat)} 拍 (+{VsmText.FormatNumber(Math.Max(0, endBeat - startBeat))} 拍)  " +
+            UpdateComboDisplays();
+            selectedText.Text = $"选中：{VividBeatPoint.Format(startBeat)}→{VividBeatPoint.Format(endBeat)} 拍  " +
                                 $"{VsmText.FormatValue(mod.Value1)} → {VsmText.FormatValue(mod.Value2)}  {mod.Easing}" +
                                 (mod.IsRepeat ? $"  ⟳×{mod.Repeat}" : "") +
                                 (mod.IsRepeat ? "（重复段：仅修改起始、时长、速度与缓动）" : "");
@@ -542,6 +964,7 @@ internal sealed class FourKspSvPanel : UserControl
         finally
         {
             loading = false;
+            UpdateComboDisplays();
         }
     }
 
@@ -561,7 +984,7 @@ internal sealed class FourKspSvPanel : UserControl
         var startBeat = BeatOf(mod.Time);
         var endBeat = BeatOf(mod.Time + Math.Max(0, mod.Duration));
         var repeat = mod.IsRepeat ? $" ⟳×{mod.Repeat}" : "";
-        return $"{index + 1:00}  拍 {startBeat:0.###} (+{Math.Max(0, endBeat - startBeat):0.###})  " +
+        return $"{index + 1:00}  拍 {VividBeatPoint.Format(startBeat)}→{VividBeatPoint.Format(endBeat)}  " +
                $"{VsmText.FormatValue(mod.Value1)}→{VsmText.FormatValue(mod.Value2)}  [{mod.Easing}]{repeat}";
     }
 
@@ -570,18 +993,22 @@ internal sealed class FourKspSvPanel : UserControl
     {
         startBeat = durationBeats = v1 = v2 = 0;
         easing = easingCombo.SelectedItem as string ?? "linear";
-        if (!WindowsBeatDisplayFormat.TryParse(startBeatBox.Text, out var parsedStart))
+        if (!VividBeatPoint.TryParse(startBeatBox.Text, out startBeat))
         {
-            statusText.Text = "起始拍格式不对：可以写 " + FormatBeat(0) + " 或十进制拍号。";
+            statusText.Text = "起始拍格式不对：可写 234,1/2 或 234.5 这种拍数。";
             return false;
         }
-        startBeat = parsedStart.Value;
-        if (!double.TryParse((durationBox.Text ?? "").Trim(), NumberStyles.Float, Inv, out durationBeats) ||
-            !double.IsFinite(durationBeats) || durationBeats < 0)
+        if (!VividBeatPoint.TryParse(durationBox.Text, out var endBeat))
         {
-            statusText.Text = "时长（拍）需要是不小于 0 的数字；0 表示瞬时切速。";
+            statusText.Text = "结束拍格式不对：可写 234,1/2 或 234.5 这种拍数。";
             return false;
         }
+        if (endBeat < startBeat - 1e-9)
+        {
+            statusText.Text = "结束拍不能早于起始拍；两者相同表示瞬时切速。";
+            return false;
+        }
+        durationBeats = Math.Max(0, endBeat - startBeat);
         if (!double.TryParse((startValueBox.Text ?? "").Trim(), NumberStyles.Float, Inv, out v1) || !double.IsFinite(v1) ||
             !double.TryParse((endValueBox.Text ?? "").Trim(), NumberStyles.Float, Inv, out v2) || !double.IsFinite(v2))
         {
@@ -668,10 +1095,13 @@ internal sealed class FourKspSvPanel : UserControl
     private void TakeRedline()
     {
         currentBeat = Math.Max(0, currentBeatProvider());
+        loading = true;
+        try { followRedlineToggle.IsChecked = true; }
+        finally { loading = false; }
         startBeatBox.Text = FormatBeat(currentBeat);
         curve.SetCurrentBeat(currentBeat);
         UpdateSummary();
-        statusText.Text = $"起始拍 = 当前红线拍 {startBeatBox.Text}。";
+        statusText.Text = $"起始拍 = 当前红线拍 {startBeatBox.Text}（跟随红线）。";
     }
 
     /// <summary>Writes the edited chart back as the document's VsmRaw (one undoable mutation).</summary>

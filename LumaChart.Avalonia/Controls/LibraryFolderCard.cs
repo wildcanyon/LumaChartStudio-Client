@@ -61,6 +61,7 @@ public sealed class LibraryFolderCard : Border
     private readonly Func<DesktopLibraryChartEntry, ContextMenu> createChartContextMenu;
     private readonly WindowsLibraryFolderExpansionState expansionState;
     private readonly Func<string?, IImage?> loadThumbnail;
+    private readonly Func<DesktopLibraryFolderView, Task>? openSpecialFolder;
     private readonly Grid preview = new() { ClipToBounds = true };
     private readonly Image thumbnailImage = new()
     {
@@ -120,7 +121,8 @@ public sealed class LibraryFolderCard : Border
         Func<string, Task> openChartAsync,
         Func<DesktopLibraryChartEntry, ContextMenu> createChartContextMenu,
         WindowsLibraryFolderExpansionState expansionState,
-        Func<string?, IImage?>? loadThumbnail = null)
+        Func<string?, IImage?>? loadThumbnail = null,
+        Func<DesktopLibraryFolderView, Task>? openSpecialFolder = null)
     {
         this.openChartAsync = openChartAsync ??
                               throw new ArgumentNullException(nameof(openChartAsync));
@@ -131,6 +133,7 @@ public sealed class LibraryFolderCard : Border
                               throw new ArgumentNullException(nameof(expansionState));
         this.loadThumbnail =
             loadThumbnail ?? AvaloniaLibraryThumbnailCache.Load;
+        this.openSpecialFolder = openSpecialFolder;
 
         preview.Children.Add(thumbnailImage);
         preview.Children.Add(thumbnailPlaceholder);
@@ -280,7 +283,7 @@ public sealed class LibraryFolderCard : Border
     public bool SetExpanded(bool expanded)
     {
         SynchronizeCurrentViewFromContainer();
-        if (currentView == null) return false;
+        if (currentView == null || currentView.Folder.IsFavoritesShortcut) return false;
         expansionState.SetExpanded(currentView.Folder.FolderPath, expanded);
         ApplyExpandedState(expanded);
         return true;
@@ -348,6 +351,24 @@ public sealed class LibraryFolderCard : Border
 
     private void ApplyExpandedState(bool expanded)
     {
+        if (currentView?.Folder.IsFavoritesShortcut == true)
+        {
+            // The top-level favorites card is a navigation card, never a chart
+            // accordion. Clicking it opens the favorites picture-card page.
+            currentExpanded = false;
+            charts.Children.Clear();
+            chartsHost.IsVisible = false;
+            toggleButton.IsVisible = false;
+            toggleChevron.Text = "›";
+            expandButton.Content = "打开收藏夹";
+            AutomationProperties.SetName(expandButton, "打开收藏夹");
+            AutomationProperties.SetHelpText(expandButton, "单击打开收藏夹，里面用与曲库相同的大图卡片显示已收藏的谱面工程");
+            AutomationProperties.SetName(headerHost, "收藏夹 · 点击打开收藏夹");
+            AutomationProperties.SetHelpText(headerHost, "单击打开收藏夹页面");
+            ToolTip.SetTip(headerHost, "单击打开收藏夹");
+            return;
+        }
+        toggleButton.IsVisible = true;
         currentExpanded = currentView != null && expanded;
         charts.Children.Clear();
         if (currentView != null && currentExpanded)
@@ -495,6 +516,7 @@ public sealed class LibraryFolderCard : Border
 
     private void ExpandButton_Click(object? sender, RoutedEventArgs eventArgs)
     {
+        if (TryOpenSpecialFolder()) { eventArgs.Handled = true; return; }
         SetExpandedPreservingViewport(!currentExpanded);
         eventArgs.Handled = true;
     }
@@ -506,8 +528,17 @@ public sealed class LibraryFolderCard : Border
             (source is Button ||
              source.GetVisualAncestors().OfType<Button>().Any()))
             return;
+        if (TryOpenSpecialFolder()) { eventArgs.Handled = true; return; }
         SetExpandedPreservingViewport(!currentExpanded);
         eventArgs.Handled = true;
+    }
+
+    private bool TryOpenSpecialFolder()
+    {
+        SynchronizeCurrentViewFromContainer();
+        if (currentView?.Folder.IsFavoritesShortcut != true) return false;
+        if (openSpecialFolder != null) _ = openSpecialFolder(currentView);
+        return true;
     }
 
     private void SetExpandedPreservingViewport(bool expanded)

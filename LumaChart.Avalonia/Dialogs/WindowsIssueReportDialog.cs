@@ -25,7 +25,7 @@ internal sealed class WindowsIssueReportDialog : PlatformWindow
     private static readonly IBrush SuccessBrush = Brush("#8FC4A5");
 
     private readonly OnlineAccountSession? session;
-    private readonly ComboBox categoryBox = new();
+    private readonly LumaComboBox categoryBox = new();
     private readonly TextBox titleBox;
     private readonly TextBox descriptionBox;
     private readonly TextBox stepsBox;

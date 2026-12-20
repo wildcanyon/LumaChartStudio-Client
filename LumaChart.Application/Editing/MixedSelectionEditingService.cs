@@ -252,7 +252,10 @@ public static class MixedSelectionEditingService
         if (source.EndBeat.HasValue)
         {
             note.EndBeat = BasicChartEditingService.OffsetExact(targetBeat, source.EndBeat.Value, minimumBeat);
-            if (note.EndBeat.Value.CompareTo(note.Beat) <= 0)
+            // Horizontal SDVX arcs intentionally have EndBeat == Beat; only
+            // invalid zero/negative-length holds get extended.
+            if (note.EndBeat.Value.CompareTo(note.Beat) < 0 ||
+                (note.EndBeat.Value.CompareTo(note.Beat) == 0 && note.VividType != 20))
                 note.EndBeat = note.Beat + 1d / Math.Clamp(session.SnapDivision, 1, 1920);
         }
         if (note.BgNodes is { Count: > 0 } bgNodes)
@@ -282,10 +285,13 @@ public static class MixedSelectionEditingService
     }
 
     private static (bool IsDraft, int Column, BeatPosition Beat, int RmX, bool Vivid, bool VividBackground,
-        int VividWidth, BeatPosition? VividEnd, Guid? VividUnique) NoteKey(ChartNote note, ChartDocument document)
+        int VividWidth, BeatPosition? VividEnd, Guid? VividUnique, int VividKind, int ArcX1, int ArcX2, string ArcColor)
+        NoteKey(ChartNote note, ChartDocument document)
     {
         var vivid = document.IsVivid4Ksp;
         var vividBackground = vivid && note.VividBackground;
+        var isArc = vivid && note.VividType is 20 or 22 or 23;
+        var isCurvedArc = vivid && note.VividType is 20 or 22;
         return
         (note.IsDraft,
          note.IsDraft ? note.DraftColumn : note.Lane,
@@ -297,7 +303,13 @@ public static class MixedSelectionEditingService
          vivid ? note.EndBeat : null,
          // Background decorations may stack; every other 4KSP note only
          // dedupes against exact beat/lane/width/end duplicates.
-         vividBackground ? note.Id : null);
+         vividBackground ? note.Id : null,
+         vivid ? note.VividType ?? 0 : 0,
+         // SDVX arcs live at free X: two arcs at the same beat/lane but at
+         // different X (or colour) are different notes and must both paste.
+         isArc && double.IsFinite(note.BgStartX) ? (int)Math.Round(note.BgStartX * 4096) : 0,
+         isCurvedArc && double.IsFinite(note.BgEndX) ? (int)Math.Round(note.BgEndX * 4096) : 0,
+         isArc ? (note.VividColor ?? "").ToUpperInvariant() : "");
     }
 
     private static (BeatPosition Beat, TimingEffectKind? Effect, double Value, string Name) EffectKey(TimingEvent timing) =>

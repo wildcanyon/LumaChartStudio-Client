@@ -147,7 +147,8 @@ public sealed class PlaytestSession
         // 就是「长条变成 0 长度但颜色还是蓝的」。同谱 291.5→292 的三根应为 4.5 拍长，纯积分只给 0.5 拍。
         var runtimeNotes = new List<PlaytestRuntimeNote>();
         foreach (var note in Document.Notes.Where(note => !note.IsDraft &&
-                                                         !(Document.IsVivid4Ksp && note.VividBackground)))
+                                                         !(Document.IsVivid4Ksp &&
+                                                           (note.VividBackground || note.VividType is 30 or 31))))
         {
             var isVivid = Document.IsVivid4Ksp;
             var style = isVivid ? VividNoteStyle.FromNote(note) : default;

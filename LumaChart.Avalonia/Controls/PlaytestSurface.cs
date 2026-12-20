@@ -440,13 +440,44 @@ public sealed class PlaytestSurface : Control
 
     private double VsmLaneMultiplier(int lane) => renderState?.LaneScrollMultiplier(lane) ?? 1;
 
-    private double VsmBeatJitterX()
+    /// <summary>
+    /// MalodyV/vivid's 4KSP beat (horizontal jitter) formula, recovered from
+    /// iqy.kre.GetDisplayXOffset in MalodyV's GameAssembly:
+    ///   phase = currentBeat + 0.3;  t = phase mod 1 (positive);
+    ///   off when t >= 0.7;  envelope = (t/0.3)^2 for t<0.3,
+    ///   else 1 - ((t-0.3)/0.4)^2 (quadratic bump around the beat);
+    ///   sign alternates with floor(phase / 1) (phase mod 2 < 1 ? +1 : -1);
+    ///   X = sin((objectTime - phaseTime)/60 + PI/2) * beat * 0.01 * 11 * sign * envelope;
+    /// phaseTime is the freeze timestamp while frozen, otherwise the visual time.
+    /// Note the 0.01 * 11 scaling: the stored beat value is NOT in pixels, so
+    /// a value of 80 moves a note at the judgement line by only ~8.8 px.
+    /// </summary>
+    private double VsmBeatJitterX(PlaytestRuntimeNote runtime)
     {
-        if (renderState == null || session == null) return 0;
-        var beat = session.TimingMap.MillisecondsToBeat(currentMilliseconds).Value;
-        var index = (int)Math.Floor(beat);
-        var frac = beat - index;
-        return renderState.BeatJitter * ((index % 2 == 0) ? 1 : -1) * (1 - frac);
+        var state = renderState;
+        if (state == null || session == null) return 0;
+        var value = state.BeatJitter;
+        if (Math.Abs(value) < 1e-9) return 0;
+        var currentBeat = session.TimingMap.MillisecondsToBeat(currentMilliseconds).Value;
+        var phase = currentBeat + 0.3;
+        var t = phase % 1.0;
+        if (t < 0) t += 1.0;
+        if (t >= 0.7) return 0;
+        double envelope;
+        if (t < 0.3)
+        {
+            var u = t / 0.3;
+            envelope = u * u;
+        }
+        else
+        {
+            var u = (t - 0.3) / 0.4;
+            envelope = 1.0 - u * u;
+        }
+        var sign = phase % 2.0 < 1.0 ? 1.0 : -1.0;
+        var phaseTime = vsmFrozen ? vsmFrozenAtMs : currentMilliseconds;
+        var trig = Math.Sin((runtime.StartMilliseconds - phaseTime) / 60.0 + Math.PI / 2.0);
+        return trig * value * 0.01 * 11.0 * sign * envelope;
     }
 
     private void ApplyVsmVertical(ref double headY, ref double tailY)
@@ -561,7 +592,11 @@ public sealed class PlaytestSurface : Control
             WindowsPlaytestScrollVelocityPolicy.PixelsPerScrollBeat(scrollSpeed, baseBpm);
         CollectVisible(height, visibleNotes);
         var state = renderState;
-        foreach (var note in visibleNotes)
+        // 4KSP: long notes are painted first so bumpers stay above hold heads/tails.
+        IEnumerable<PlaytestRuntimeNote> orderedNotes = session?.Document.IsVivid4Ksp == true
+            ? visibleNotes.Where(n => n.IsHold).Concat(visibleNotes.Where(n => !n.IsHold))
+            : visibleNotes;
+        foreach (var note in orderedNotes)
         {
             if (state is { HasDrawDistance: true } && state.DrawDistance > 0 && session != null)
             {
@@ -628,7 +663,7 @@ public sealed class PlaytestSurface : Control
         }
         var width = laneWidth * noteWidth;
         var laneMult = VsmLaneMultiplier(runtime.Lane);
-        var x = origin + runtime.Lane * laneWidth + (laneWidth - width) / 2 + VsmBeatJitterX();
+        var x = origin + runtime.Lane * laneWidth + (laneWidth - width) / 2 + VsmBeatJitterX(runtime);
         var nowScroll = VsmNowScroll();
         var naturalHeadY = judgementY -
                            (VsmStartScroll(runtime) - nowScroll) * pixelsPerBeat * laneMult;
@@ -740,13 +775,30 @@ public sealed class PlaytestSurface : Control
     {
         if (session == null) return;
         var style = VividNoteStyle.FromNote(runtime.Note);
-        if (style.Kind == 10) return;
+        if (style.Kind is 10 or 30 or 31) return;
         var span = Math.Clamp(style.Width, 1, 4);
         var laneLeft = origin + runtime.Lane * laneWidth;
         var laneRight = origin + Math.Min(session.KeyCount, runtime.Lane + span) * laneWidth;
         var width = (laneRight - laneLeft) * Math.Max(0.82, noteWidth);
+        if (span == 1 && session.Document.Vivid?.SubColumnPlacementEnabled == true &&
+            runtime.Note.VividSubColumn is >= 0 and <= 3)
+        {
+            laneLeft = origin + (runtime.Lane + runtime.Note.VividSubColumn / 4.0) * laneWidth;
+            laneRight = laneLeft + laneWidth / 4.0;
+            width = (laneRight - laneLeft) * Math.Max(0.82, noteWidth);
+        }
+        if (session.Document.Vivid?.SubColumnPlacementEnabled == true &&
+            session.Document.Vivid?.SubColumnStretchEnabled == true &&
+            runtime.Note.VividSubWidth > 0)
+        {
+            var startSlot = Math.Clamp(runtime.Lane * 4 + (runtime.Note.VividSubColumn >= 0 ? runtime.Note.VividSubColumn : 1), 0, 15);
+            var slots = Math.Clamp(runtime.Note.VividSubWidth, 1, 16 - startSlot);
+            laneLeft = origin + startSlot * laneWidth / 4.0;
+            laneRight = laneLeft + slots * laneWidth / 4.0;
+            width = (laneRight - laneLeft) * Math.Max(0.82, noteWidth);
+        }
         var laneMult = VsmLaneMultiplier(runtime.Lane);
-        var x = laneLeft + (laneRight - laneLeft - width) / 2 + VsmBeatJitterX();
+        var x = laneLeft + (laneRight - laneLeft - width) / 2 + VsmBeatJitterX(runtime);
         var nowScroll = VsmNowScroll();
         var naturalHeadY = judgementY - (VsmStartScroll(runtime) - nowScroll) * pixelsPerBeat * laneMult;
         var headY = runtime.IsHold && runtime.HeadJudged ? judgementY : naturalHeadY;

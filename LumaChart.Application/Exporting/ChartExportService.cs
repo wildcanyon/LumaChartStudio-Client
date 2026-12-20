@@ -27,6 +27,13 @@ public static class ChartExportService
         ArgumentException.ThrowIfNullOrWhiteSpace(request.DestinationPath);
         if (string.IsNullOrWhiteSpace(request.Document.FilePath))
             throw new InvalidOperationException("请先保存谱面再导出。");
+        if (request.Options.Format == ChartExportFormat.Malody)
+        {
+            // Bake the Luma video offset + write info.asm/info.json BEFORE the
+            // export snapshot/normalization, so MalodyV receives an aligned
+            // video and the metadata referencing it.
+            await ChartPlaybackSkinWriter.ApplyExportAsync(request.Document, cancellationToken).ConfigureAwait(false);
+        }
 
         var plan = ChartExportPlanner.Create(request.Options);
         if (plan.RequiresAudioTranscoder && audioTranscoder == null)
@@ -79,6 +86,30 @@ public static class ChartExportService
                         request.Options.Format,
                         request.Options.OsuOverallDifficulty,
                         request.Options.OsuHpDrainRate);
+                    if (request.Options.Format == ChartExportFormat.Malody)
+                    {
+                        // A single .mc export also needs its playback skin pair and
+                        // aligned video in the destination folder (MalodyV only
+                        // reads info.asm/info.json from the chart folder).
+                        var sourceDir = Path.GetDirectoryName(Path.GetFullPath(request.Document.FilePath!));
+                        if (!string.IsNullOrWhiteSpace(sourceDir) &&
+                            !sourceDir.Equals(destinationFolder, StringComparison.OrdinalIgnoreCase))
+                        {
+                            foreach (var name in new[]
+                                     {
+                                         "info.asm", "info.json",
+                                         snapshot.Metadata.PlaybackVideoFile,
+                                         snapshot.Metadata.VideoFile
+                                     })
+                            {
+                                if (string.IsNullOrWhiteSpace(name)) continue;
+                                var from = Path.Combine(sourceDir, name);
+                                var to = Path.Combine(destinationFolder, name);
+                                if (File.Exists(from) && !from.Equals(to, StringComparison.OrdinalIgnoreCase))
+                                    File.Copy(from, to, overwrite: true);
+                            }
+                        }
+                    }
 
                     // The completed chart remains beside its destination so the
                     // final rename cannot cross filesystems. Cancellation must
@@ -362,6 +393,37 @@ public static class ChartExportService
             outputFolder,
             required: false,
             sharedResources);
+        document.Metadata.VideoFile = NormalizeReference(
+            document.Metadata.VideoFile,
+            packageSourceChartPath,
+            outputFolder,
+            required: false,
+            sharedResources);
+        document.Metadata.StoryboardFile = NormalizeReference(
+            document.Metadata.StoryboardFile,
+            packageSourceChartPath,
+            outputFolder,
+            required: false,
+            sharedResources);
+        document.Metadata.StoryboardSkinFile = NormalizeReference(
+            document.Metadata.StoryboardSkinFile,
+            packageSourceChartPath,
+            outputFolder,
+            required: false,
+            sharedResources);
+        // MalodyV also requires the companion info.json next to info.asm.
+        NormalizeReference(
+            "info.json",
+            packageSourceChartPath,
+            outputFolder,
+            required: false,
+            sharedResources);
+        document.Metadata.PlaybackVideoFile = NormalizeReference(
+            document.Metadata.PlaybackVideoFile,
+            packageSourceChartPath,
+            outputFolder,
+            required: false,
+            sharedResources);
         foreach (var note in document.Notes.Where(note => !string.IsNullOrWhiteSpace(note.Sound)))
             note.Sound = NormalizeReference(
                 note.Sound!,
@@ -385,6 +447,26 @@ public static class ChartExportService
             if (required) throw new FileNotFoundException("找不到谱面引用的资源。", reference);
             return string.Empty;
         }
+
+        // MalodyV resolves the generated playback trio by fixed name. Overwrite
+        // them in place so info.asm never becomes info_3.asm pointing at a stale
+        // video while the chart metadata points at luma_aligned_video_2.mp4.
+        var canonicalPlayback = VideoAlignmentService.CanonicalPlaybackAssetName(Path.GetFileName(resolved));
+        if (canonicalPlayback != null)
+        {
+            var canonicalTarget = Path.Combine(outputFolder, canonicalPlayback);
+            var comparison = OperatingSystem.IsWindows()
+                ? StringComparison.OrdinalIgnoreCase
+                : StringComparison.Ordinal;
+            if (!string.Equals(Path.GetFullPath(resolved), Path.GetFullPath(canonicalTarget), comparison))
+            {
+                Directory.CreateDirectory(outputFolder);
+                File.Copy(resolved, canonicalTarget, overwrite: true);
+            }
+            sharedResources[resolved] = canonicalPlayback;
+            return canonicalPlayback;
+        }
+
         if (sharedResources.TryGetValue(resolved, out var existing)) return existing;
 
         var target = UniqueFile(Path.Combine(outputFolder, SafeName(Path.GetFileName(resolved))));

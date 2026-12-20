@@ -15,6 +15,9 @@ public static class ChartAssetImportService
     private static readonly HashSet<string> SupportedImageExtensions = new(
         [".png", ".jpg", ".jpeg", ".webp", ".bmp"],
         StringComparer.OrdinalIgnoreCase);
+    private static readonly HashSet<string> SupportedVideoExtensions = new(
+        [".mp4", ".webm", ".mov", ".m4v", ".ogv"],
+        StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Returns whether a path has one of the supported Note Key sound extensions.</summary>
     public static bool IsSupportedNoteSoundFile(string? path) =>
@@ -26,6 +29,10 @@ public static class ChartAssetImportService
     public static bool IsSupportedImageFile(string? path) =>
         !string.IsNullOrWhiteSpace(path) &&
         SupportedImageExtensions.Contains(Path.GetExtension(path));
+
+    public static bool IsSupportedVideoFile(string? path) =>
+        !string.IsNullOrWhiteSpace(path) &&
+        SupportedVideoExtensions.Contains(Path.GetExtension(path));
 
     /// <summary>
     /// Enumerates supported audio files directly inside the supplied directories.
@@ -112,6 +119,22 @@ public static class ChartAssetImportService
             "请选择图片文件。",
             "图片仅支持 PNG、JPG、JPEG、WEBP 或 BMP。",
             "目标图片扩展名不受支持。");
+
+    /// <summary>Copies a background video (meta.video) into the chart folder with a safe name.</summary>
+    public static ChartAssetImportResult ImportVideo(
+        string chartPath,
+        string sourcePath,
+        string? eventualChartPath = null,
+        string? preferredFileName = null)
+        => ImportAsset(
+            chartPath,
+            sourcePath,
+            eventualChartPath,
+            preferredFileName,
+            SupportedVideoExtensions,
+            "请选择视频文件。",
+            "背景视频仅支持 MP4、WEBM、MOV、M4V 或 OGV。",
+            "目标视频扩展名不受支持。");
 
     /// <summary>
     /// Resolves a chart-relative asset from the recoverable editing cache first,

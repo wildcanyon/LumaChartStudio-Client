@@ -67,18 +67,23 @@ public sealed class DesktopLibraryFolderEntry
     public required string Formats { get; init; }
     public required string SearchText { get; init; }
     public required string FolderSearchText { get; init; }
+    /// <summary>Virtual top-level "收藏夹" menu card shown on the library page.</summary>
+    public bool IsFavoritesShortcut { get; init; }
+    public string? DetailsOverride { get; init; }
+    public string? FormatBadgeOverride { get; init; }
 
     public string FolderName => Path.GetFileName(
         FolderPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
     public int ChartCount => Charts.Count;
     public string AddedText => AddedTime.ToString("yyyy-MM-dd HH:mm", CultureInfo.CurrentCulture);
-    public string Details => SongCount > 1
+    public string Details => DetailsOverride ?? (SongCount > 1
         ? LocalizationCatalog.Format("{0} 首歌曲  ·  {1} 张谱面  ·  {2}", SongCount, ChartCount, Formats)
-        : LocalizationCatalog.Format("{0}  ·  {1} 张谱面  ·  {2}", DisplayArtist, ChartCount, Formats);
+        : LocalizationCatalog.Format("{0}  ·  {1} 张谱面  ·  {2}", DisplayArtist, ChartCount, Formats));
     public string FormatBadgeText
     {
         get
         {
+            if (!string.IsNullOrWhiteSpace(FormatBadgeOverride)) return FormatBadgeOverride!;
             var formats = Charts.Select(chart => chart.FormatBadgeText)
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToArray();
@@ -148,9 +153,56 @@ public static class DesktopChartLibraryService
     {
         ArgumentNullException.ThrowIfNull(charts);
         root = LocalLibraryRootResolver.Resolve(root).ResolvedRoot;
-        return charts.GroupBy(chart => GroupingFolder(chart, root), StringComparer.OrdinalIgnoreCase)
+        var grouped = charts.GroupBy(chart => GroupingFolder(chart, root), StringComparer.OrdinalIgnoreCase)
             .Select(group => CreateFolderEntry(group.Key, root, group.ToList()))
-            .ToArray();
+            .ToList();
+        // User-created favorite folders remain visible even while empty. Only
+        // directories carrying the marker are added, so unrelated empty cache
+        // directories in the workspace do not clutter the library.
+        try
+        {
+            var candidates = new List<string>();
+            candidates.AddRange(Directory.EnumerateDirectories(root));
+            var favoriteRoot = Path.Combine(root, "收藏夹");
+            if (Directory.Exists(favoriteRoot))
+            {
+                // Favorite collections are containers, not project cards. Only a
+                // truly empty collection is shown as an empty placeholder; projects
+                // inside every collection are grouped as their own big cards.
+                foreach (var collection in Directory.EnumerateDirectories(favoriteRoot))
+                {
+                    var hasChildDirectory = false;
+                    var hasAnyChart = false;
+                    try
+                    {
+                        hasChildDirectory = Directory.EnumerateDirectories(collection).Any();
+                        hasAnyChart = Directory.EnumerateFiles(collection, "*", SearchOption.AllDirectories)
+                            .Any(file => Path.GetExtension(file).Equals(".mc", StringComparison.OrdinalIgnoreCase) ||
+                                         Path.GetExtension(file).Equals(".osu", StringComparison.OrdinalIgnoreCase));
+                    }
+                    catch { /* an unreadable container simply stays hidden */ }
+                    if (!hasChildDirectory && !hasAnyChart) candidates.Add(collection);
+                }
+            }
+            foreach (var directory in candidates)
+            {
+                if (string.Equals(Path.GetFullPath(directory), Path.GetFullPath(favoriteRoot), StringComparison.OrdinalIgnoreCase)) continue;
+                if (directory.Contains(Path.DirectorySeparatorChar + "收藏夹" + Path.DirectorySeparatorChar) &&
+                    Path.GetFileName(directory).Equals("收藏夹", StringComparison.OrdinalIgnoreCase)) continue;
+                var marker = Path.Combine(directory, ".lumachart-collection");
+                var hasDirectChart = Directory.EnumerateFiles(directory)
+                    .Any(file => Path.GetExtension(file).Equals(".mc", StringComparison.OrdinalIgnoreCase) ||
+                                 Path.GetExtension(file).Equals(".osu", StringComparison.OrdinalIgnoreCase));
+                var hasSongSubfolder = Directory.EnumerateDirectories(directory)
+                    .Any(sub => Path.GetFileName(sub).StartsWith("_song_", StringComparison.OrdinalIgnoreCase));
+                if (!File.Exists(marker) && (hasDirectChart || hasSongSubfolder)) continue;
+                if (grouped.Any(folder => string.Equals(folder.FolderPath, directory, StringComparison.OrdinalIgnoreCase)))
+                    continue;
+                grouped.Add(CreateFolderEntry(directory, root, new List<DesktopLibraryChartEntry>()));
+            }
+        }
+        catch { }
+        return grouped.ToArray();
     }
 
     public static IReadOnlyList<DesktopLibraryFolderView> FilterAndSort(
@@ -168,7 +220,9 @@ public static class DesktopChartLibraryService
                     : folder.Charts.Where(chart => chart.SearchText.Contains(query, StringComparison.Ordinal))
                         .ToArray();
             return new DesktopLibraryFolderView(folder, visible);
-        }).Where(view => view.VisibleCharts.Count > 0);
+        }).Where(view => view.VisibleCharts.Count > 0 ||
+                         (view.Folder.Charts.Count == 0 &&
+                          (query.Length == 0 || view.Folder.FolderSearchText.Contains(query, StringComparison.Ordinal))));
 
         return sort switch
         {
@@ -189,14 +243,23 @@ public static class DesktopChartLibraryService
 
     private static string GroupingFolder(DesktopLibraryChartEntry chart, string root)
     {
-        var folder = new DirectoryInfo(Path.GetFullPath(chart.FolderPath));
+        var groupingFolder = Path.GetFullPath(chart.FolderPath);
+        var folder = new DirectoryInfo(groupingFolder);
         if (chart.Format.Equals("Malody", StringComparison.OrdinalIgnoreCase) &&
             folder.Name.All(char.IsDigit) &&
             folder.Parent is { } parent &&
             parent.Name.StartsWith("_song_", StringComparison.OrdinalIgnoreCase) &&
             IsInsideOrEqual(parent.FullName, root))
-            return Path.GetFullPath(parent.FullName);
-        return folder.FullName;
+            groupingFolder = Path.GetFullPath(parent.FullName);
+        // 收藏夹/<collection>/<project>/... keeps the project as the card and
+        // leaf level; charts nested deeper inside that project stay together.
+        // This replaces the old favorites aggregation that collapsed every
+        // project of a collection into one folder card.
+        var relativeParts = Path.GetRelativePath(root, groupingFolder)
+            .Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries);
+        if (relativeParts.Length >= 3 && relativeParts[0].Equals("收藏夹", StringComparison.OrdinalIgnoreCase))
+            groupingFolder = Path.Combine(root, relativeParts[0], relativeParts[1], relativeParts[2]);
+        return Path.GetFullPath(groupingFolder);
     }
 
     private static DesktopLibraryFolderEntry CreateFolderEntry(
@@ -208,6 +271,30 @@ public static class DesktopChartLibraryService
             .ThenBy(chart => chart.KeyCount)
             .ThenBy(chart => chart.Version, StringComparer.CurrentCultureIgnoreCase)
             .ToList();
+        if (charts.Count == 0)
+        {
+            var emptyName = Path.GetFileName(folder.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+            if (string.IsNullOrWhiteSpace(emptyName)) emptyName = new DirectoryInfo(folder).Name;
+            var emptyRelative = Path.GetRelativePath(root, folder);
+            if (emptyRelative == ".") emptyRelative = emptyName;
+            var created = SafeDirectoryCreationTime(folder, DateTime.Now);
+            var emptySearch = $"{folder}\n{emptyRelative}\n{emptyName}\n空收藏夹".ToLowerInvariant();
+            return new DesktopLibraryFolderEntry
+            {
+                FolderPath = folder,
+                RelativeFolderPath = emptyRelative,
+                Charts = charts,
+                DisplayTitle = emptyName,
+                DisplayArtist = "空收藏夹",
+                CoverPath = string.Empty,
+                AddedTime = created,
+                ModifiedTime = Directory.Exists(folder) ? Directory.GetLastWriteTime(folder) : created,
+                SongCount = 0,
+                Formats = "收藏夹",
+                SearchText = emptySearch,
+                FolderSearchText = emptySearch
+            };
+        }
         var representative = charts.FirstOrDefault(chart => !string.IsNullOrWhiteSpace(chart.CoverPath)) ?? charts[0];
         var songKeys = charts.Select(chart =>
                 $"{chart.Title}\n{chart.TitleOriginal}\n{chart.Artist}\n{chart.ArtistOriginal}")
@@ -219,6 +306,8 @@ public static class DesktopChartLibraryService
         var relative = Path.GetRelativePath(root, folder);
         if (relative == ".") relative = folderName;
         var added = SafeDirectoryCreationTime(folder, charts.Min(chart => chart.AddedTime));
+        // Favorite projects deliberately render like ordinary chart projects
+        // (cover, title, artist, expandable chart list), not as tiny nested rows.
         var displayTitle = songKeys.Length == 1 ? representative.DisplayTitle : folderName;
         var displayArtist = songKeys.Length == 1 ? representative.DisplayArtist : "多曲谱包";
         var formats = string.Join(" / ", charts.Select(chart => chart.Format)

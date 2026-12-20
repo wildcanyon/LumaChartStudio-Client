@@ -1,7 +1,9 @@
 using System.IO.Compression;
 using System.Text.Json.Nodes;
 using LumaChart.Application.Editing;
+using LumaChart.Application.Libraries;
 using LumaChart.Application.Playtest;
+using LumaChart.Application.Workspaces;
 using LumaChart.Core.Effects;
 using LumaChart.Core.IO;
 using LumaChart.Core.Models;
@@ -1433,6 +1435,1417 @@ Test("4KSP 左右染色 global single-note switch persists across save/reload an
     var migratedText = MalodyMcSerializer.Serialize(migrated);
     var migratedBack = MalodyMcSerializer.Parse(migratedText);
     Assert(migratedBack.Vivid!.SingleSideColor, "migrated switch is persisted");
+});
+
+
+Test("4KSP vsc export orders bumper rows before hold rows at the same timestamp (MalodyV layering)", () =>
+{
+    var chart = new ChartDocument
+    {
+        KeyCount = 4, IsVivid4Ksp = true,
+        Metadata = new ChartMetadata { Title = "Order", Bpm = 120 },
+        Timing = [new TimingEvent { Beat = BeatPosition.Zero, Bpm = 120 }]
+    };
+    chart.Vivid = VividChartData.CreateDefault(chart);
+    // Holds added first so document order cannot accidentally satisfy the test.
+    // MalodyV 4KSP paints earlier rows above later rows at the same timestamp,
+    // so the bumper row must come BEFORE the hold row to stay above a long note.
+    chart.Notes.Add(new ChartNote { Lane = 1, Beat = BeatPosition.FromDouble(1), EndBeat = BeatPosition.FromDouble(2), VividType = 2, VividWidth = 1 });
+    chart.Notes.Add(new ChartNote { Lane = 0, Beat = BeatPosition.FromDouble(1), VividType = 1, VividWidth = 2 });
+    chart.Normalize();
+    var lines = VividChartSerializer.SerializeVsc(chart).Split('\n');
+    var holdIndex = Array.FindIndex(lines, l => l.StartsWith("500.00,2,", StringComparison.Ordinal));
+    var bumperIndex = Array.FindIndex(lines, l => l.StartsWith("500.00,1,", StringComparison.Ordinal));
+    Assert(holdIndex >= 0 && bumperIndex >= 0, "both hold and bumper rows exported");
+    Assert(bumperIndex < holdIndex, "bumper row comes before hold row at the same timestamp so MalodyV paints it above the hold");
+});
+
+
+Test("Malody key and RM metadata video/bga round-trip through meta.video & meta.bga", () =>
+{
+    var temp = Path.Combine(Path.GetTempPath(), "luma_video_bga_" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(temp);
+    try
+    {
+        foreach (var rm in new[] { false, true })
+        {
+            var doc = new ChartDocument
+            {
+                KeyCount = 4,
+                IsRmFree = rm,
+                Metadata = new ChartMetadata
+                {
+                    Title = "Video", Artist = "A", Version = "Test", Creator = "c",
+                    Bpm = 120, AudioFile = "song.ogg",
+                    VideoFile = "bg.mp4", StoryboardFile = "story.uis", StoryboardSkinFile = "story.asm", VideoOffsetMs = -250
+                },
+                Timing = [new TimingEvent { Beat = BeatPosition.Zero, Bpm = 120 }]
+            };
+            doc.Notes.Add(new ChartNote { Lane = 0, Beat = BeatPosition.FromDouble(0) });
+            var path = Path.Combine(temp, rm ? "rm.mc" : "key.mc");
+            MalodyMcSerializer.Save(doc, path);
+            var json = JsonNode.Parse(File.ReadAllText(path))!;
+            var meta = json["meta"]!.AsObject();
+            Assert((string?)meta["video"] == "bg.mp4", "meta.video written (" + (rm ? "RM" : "key") + ")");
+            Assert((string?)meta["bga"] == "story.uis", "meta.bga written (" + (rm ? "RM" : "key") + ")");
+            Assert((string?)meta["mode_ext"]!["skin"] == "story.asm", "mode_ext.skin written (" + (rm ? "RM" : "key") + ")");
+            Assert(Math.Abs(((double?)meta["_luma_video_offset"] ?? double.NaN) + 250) < 0.001, "video offset meta written");
+            var loaded = MalodyMcSerializer.Load(path);
+            Assert(loaded.Metadata.VideoFile == "bg.mp4", "video loaded back (" + (rm ? "RM" : "key") + ")");
+            Assert(loaded.Metadata.StoryboardFile == "story.uis", "storyboard loaded back (" + (rm ? "RM" : "key") + ")");
+            Assert(loaded.Metadata.StoryboardSkinFile == "story.asm", "storyboard skin loaded back (" + (rm ? "RM" : "key") + ")");
+            Assert(Math.Abs(loaded.Metadata.VideoOffsetMs - (-250)) < 0.001, "video offset loaded back");
+            // Clearing must drop the keys instead of leaving stale references.
+            loaded.Metadata.VideoFile = "";
+            loaded.Metadata.StoryboardFile = "";
+            loaded.Metadata.StoryboardSkinFile = "";
+            loaded.Metadata.VideoOffsetMs = 0;
+            MalodyMcSerializer.Save(loaded, path);
+            var cleared = JsonNode.Parse(File.ReadAllText(path))!;
+            Assert(cleared["meta"]!["video"] is null, "cleared meta.video removed");
+            Assert(cleared["meta"]!["bga"] is null, "cleared meta.bga removed");
+            Assert(cleared["meta"]!["mode_ext"]!["skin"] is null, "cleared mode_ext.skin removed");
+            Assert(cleared["meta"]!["_luma_video_offset"] is null, "cleared video offset removed");
+        }
+        // Legacy files keep unknown meta intact while surfacing video/bga fields.
+        var legacyPath = Path.Combine(temp, "legacy.mc");
+        File.WriteAllText(legacyPath, "{\"meta\":{\"creator\":\"c\",\"background\":\"a.png\",\"video\":\"v.webm\",\"bga\":\"legacy.uis\",\"mode\":0,\"mode_ext\":{\"column\":4},\"song\":{\"title\":\"T\",\"file\":\"s.ogg\"}},\"time\":[{\"beat\":[0,0,1],\"bpm\":120}],\"note\":[]}");
+        var legacy = MalodyMcSerializer.Load(legacyPath);
+        Assert(legacy.Metadata.VideoFile == "v.webm" && legacy.Metadata.StoryboardFile == "legacy.uis", "legacy video/bga read");
+        Assert(legacy.UnknownMeta["video"] is null && legacy.UnknownMeta["bga"] is null, "video/bga not duplicated in UnknownMeta");
+    }
+    finally { Directory.Delete(temp, true); }
+});
+
+Test("UIS storyboard builder writes fadable/movable layers and validates references", () =>
+{
+    var header = UisStoryboard.DefaultHeader();
+    Assert(UisStoryboard.NextLayerName(header) == "bg1", "first layer name");
+    var snippet = UisStoryboard.BuildLayerSnippet(new UisLayerSpec(
+        "bg1", "layer1.png", 1000, 500, 4000, 600, "上浮", 50, 100, -1));
+    Assert(snippet.Contains(":bg1_m") && snippet.Contains("_bg1"), "motion and layer sections");
+    Assert(snippet.Contains("tex=layer1.png") && snippet.Contains("motion=bg1_m"), "texture and motion link");
+    Assert(snippet.Contains("name=fade,from=0,to=100,atime=(1000,1500)"), "fade-in entry");
+    Assert(snippet.Contains("name=fade,from=100,to=0,atime=(3400,4000)"), "fade-out entry");
+    Assert(snippet.Contains("name=my,from=50%+50,to=50%,atime=(1000,1500)"), "slide-up motion entry");
+    Assert(snippet.Contains("anchor=5") && snippet.Contains("zindex=-1") && snippet.Contains("opacity=0"), "layer layout props");
+    var script = header + snippet;
+    Assert(UisStoryboard.NextLayerName(script) == "bg2", "next layer name skips used layer");
+    var warnings = UisStoryboard.Validate(script);
+    Assert(warnings.Count == 0, "generated script validates: " + string.Join("; ", warnings));
+    var left = UisStoryboard.BuildLayerSnippet(new UisLayerSpec("l2", "l2.png", 0, 0, 1000, 0, "从左滑入", 80));
+    Assert(left.Contains("name=movex,from=50%-80,to=50%") && left.Contains("opacity=100"), "left slide with no fade keeps opacity");
+    var broken = script + "\n_missing\n    tex=x.png\n    motion=nope\n";
+    var brokenWarnings = UisStoryboard.Validate(broken);
+    Assert(brokenWarnings.Any(w => w.Contains("nope")), "missing motion referenced is reported");
+    Assert(UisStoryboard.IsValidStoryboardFileName("story.uis", out _) && !UisStoryboard.IsValidStoryboardFileName("../x.uis", out _), "file name validation");
+    Assert(UisStoryboard.ReferencedTextures(script).SequenceEqual(["layer1.png"]), "referenced textures listed");
+});
+
+
+Test("4KSP difficulty info edits drive info.json and no longer defaults to encore 0", () =>
+{
+    var temp = Path.Combine(Path.GetTempPath(), "luma_vivid_diff_" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(temp);
+    try
+    {
+        var doc = new ChartDocument
+        {
+            IsVivid4Ksp = true, KeyCount = 4,
+            Metadata = new ChartMetadata { Title = "T", Artist = "A", Version = "Hard", Creator = "wildcanyon", Bpm = 180, AudioFile = "song.ogg" },
+            Timing = [new TimingEvent { Beat = BeatPosition.Zero, Bpm = 180 }]
+        };
+        doc.Vivid = VividChartData.CreateDefault(doc);
+        doc.Notes.Add(new ChartNote { Lane = 0, Beat = BeatPosition.Zero });
+        Assert(doc.Vivid.SlotIndex == 1, "new 4KSP chart defaults to slot 1 (opening), not encore");
+        var first = VividDifficulty.Read(doc);
+        Assert(first.Slot == 1, "read default slot 1");
+
+        var path = Path.Combine(temp, "default.mcz");
+        VividChartSerializer.ExportMcz(doc, path);
+        using (var zip = System.IO.Compression.ZipFile.OpenRead(path))
+        {
+            var entry = zip.Entries.First(e => e.Name == "info.json");
+            using var reader = new StreamReader(entry.Open());
+            var info = JsonNode.Parse(reader.ReadToEnd())!.AsObject();
+            Assert((string?)info["difficulty_display_1"] == "Hard", "default display falls back to chart version on slot 1");
+            Assert((double?)info["difficulty_constant_1"] == 0, "default constant 0");
+            Assert((string?)info["note_designer_1"] == "wildcanyon", "default designer = creator");
+            Assert((bool?)info["has_encore"] == false, "slot 1 chart is not encore");
+        }
+
+        VividDifficulty.Write(doc, 3, "15", 15.5, "wildcanyon");
+        Assert(doc.Vivid.SlotIndex == 3, "slot 3 selected");
+        Assert(VividDifficulty.ReadSlot(doc, 1).Display == "0" && VividDifficulty.ReadSlot(doc, 4).Display == "0", "other slots cleared");
+        var third = Path.Combine(temp, "slot3.mcz");
+        VividChartSerializer.ExportMcz(doc, third);
+        using (var zip = System.IO.Compression.ZipFile.OpenRead(third))
+        {
+            var entry = zip.Entries.First(e => e.Name == "info.json");
+            using var reader = new StreamReader(entry.Open());
+            var info = JsonNode.Parse(reader.ReadToEnd())!.AsObject();
+            Assert((string?)info["difficulty_display_3"] == "15", "slot 3 display exported");
+            Assert(Math.Abs(((double?)info["difficulty_constant_3"] ?? double.NaN) - 15.5) < 1e-9, "slot 3 constant exported");
+            Assert((string?)info["note_designer_3"] == "wildcanyon", "slot 3 designer preserved (not overwritten by creator)");
+            Assert((bool?)info["has_encore"] == false, "slot 3 has_encore false");
+        }
+        var reimported = VividChartSerializer.ImportMcz(third);
+        Assert(reimported.Vivid!.SlotIndex == 3, "re-import detects the filled slot 3");
+
+        VividDifficulty.Write(doc, 4, "Encore 16", 16, "mapper");
+        var fourth = Path.Combine(temp, "slot4.mcz");
+        VividChartSerializer.ExportMcz(doc, fourth);
+        var encore = VividChartSerializer.ImportMcz(fourth);
+        Assert(encore.Vivid!.SlotIndex == 4, "encore re-import keeps slot 4");
+        Assert(VividDifficulty.Read(encore).HasEncore && VividDifficulty.Read(encore).Display == "Encore 16", "encore info round-trip");
+    }
+    finally { Directory.Delete(temp, true); }
+});
+
+Test("UIS storyboard builder can parse its own simple scripts back into layer specs", () =>
+{
+    var specs = new List<UisLayerSpec>
+    {
+        new("bg1", "layer1.png", 1000, 500, 4000, 600, "上浮", 50, 100, -1),
+        new("bg2", "layer2.png", 2000, 0, 5000, 0, "从左滑入", 80, 80, -2)
+    };
+    var script = UisStoryboard.BuildScript(specs);
+    Assert(UisStoryboard.TryParseSimpleLayers(script, out var parsed, out var error), "simple script parses: " + error);
+    Assert(parsed.Count == 2, "both layers parsed");
+    Assert(parsed[0].Name == "bg1" && parsed[0].TextureFile == "layer1.png", "layer identity");
+    Assert(Math.Abs(parsed[0].StartMs - 1000) < 0.01 && Math.Abs(parsed[0].EndMs - 4000) < 0.01, "start/end restored");
+    Assert(Math.Abs(parsed[0].FadeInMs - 500) < 0.01 && Math.Abs(parsed[0].FadeOutMs - 600) < 0.01, "fade durations restored");
+    Assert(parsed[0].MotionKind == "上浮" && Math.Abs(parsed[0].MotionDistancePx - 50) < 0.01, "motion restored");
+    Assert(parsed[0].ZIndex == -1 && Math.Abs(parsed[0].OpacityPercent - 100) < 0.01, "layer props restored");
+    Assert(parsed[1].MotionKind == "从左滑入" && Math.Abs(parsed[1].MotionDistancePx - 80) < 0.01, "left slide restored");
+    Assert(Math.Abs(parsed[1].OpacityPercent - 80) < 0.01 && Math.Abs(parsed[1].FadeInMs) < 0.01, "no-fade opacity restored");
+    var advanced = "@if <1.777\n_bg\n    tex=x.png\n@endif\n";
+    Assert(!UisStoryboard.TryParseSimpleLayers(advanced, out _, out _), "advanced script falls back to raw mode");
+});
+
+
+Test("Malody skin .asm builder writes custom image modules with fade/move animations", () =>
+{
+    var layers = new List<UisLayerSpec>
+    {
+        new("bg1", "layer1.png", 1000, 500, 4000, 600, "上浮", 50, 100, -1, "50%,50%", "100%,100%", 5),
+        new("bg2", "layer2.png", 0, 0, 5000, 0, "从左滑入", 80, 80, -2, "50%,50%", "80%,60%", 5)
+    };
+    var bytes = MalodySkinFile.Build(layers, "wildcanyon", "My Chart", "bg.mp4");
+    Assert(bytes.Length > 30, "skin bytes emitted");
+
+    // Minimal protobuf reader for verification.
+    static ulong ReadVarint(byte[] data, ref int pos)
+    {
+        ulong r = 0; var shift = 0;
+        while (true)
+        {
+            var b = data[pos++]; r |= (ulong)(b & 0x7f) << shift;
+            if (b < 0x80) return r; shift += 7;
+        }
+    }
+    static (int Field, int Wire, ulong Varint, byte[] Bytes) ReadAt(byte[] data, ref int pos)
+    {
+        var tag = ReadVarint(data, ref pos);
+        var field = (int)(tag >> 3); var wire = (int)(tag & 7);
+        if (wire == 0) return (field, wire, ReadVarint(data, ref pos), []);
+        if (wire == 2)
+        {
+            var len = (int)ReadVarint(data, ref pos); var slice = data[pos..(pos + len)]; pos += len;
+            return (field, wire, 0, slice);
+        }
+        if (wire == 5) { var slice = data[pos..(pos + 4)]; pos += 4; return (field, wire, 0, slice); }
+        throw new Exception("unexpected wire " + wire);
+    }
+    static List<(int Field, int Wire, ulong Varint, byte[] Bytes)> Parse(byte[] data)
+    {
+        var list = new List<(int, int, ulong, byte[])>();
+        var p = 0;
+        while (p < data.Length) list.Add(ReadAt(data, ref p));
+        return list;
+    }
+    static string Str(byte[] b) => System.Text.Encoding.UTF8.GetString(b);
+    static float F32(byte[] b) => BitConverter.ToSingle(b, 0);
+    static ulong First(List<(int Field, int Wire, ulong Varint, byte[] Bytes)> f, int field)
+    {
+        foreach (var x in f) if (x.Field == field) return x.Varint;
+        return 0;
+    }
+    static byte[] FirstBytes(List<(int Field, int Wire, ulong Varint, byte[] Bytes)> f, int field)
+    {
+        foreach (var x in f) if (x.Field == field) return x.Bytes;
+        return [];
+    }
+    static float FirstFloat(List<(int Field, int Wire, ulong Varint, byte[] Bytes)> f, int field)
+    {
+        foreach (var x in f) if (x.Field == field) return F32(x.Bytes);
+        return 0;
+    }
+    var top = Parse(bytes);
+    Assert(First(top, 1) > 0 || top.Any(t => t.Field == 1), "meta written");
+    var modules = top.Where(t => t.Field == 3).Select(t => Parse(t.Bytes)).ToList();
+    Assert(modules.Count == 3, "two image modules + one video module written");
+    var first = modules[0];
+    Assert(First(first, 1) == 99 && First(first, 2) == 5000, "usage=99 type=5000 (CustomImage)");
+    var meta = Parse(FirstBytes(first, 3));
+    Assert(Str(FirstBytes(meta, 1)) == "LumaChart" && Str(FirstBytes(meta, 3)) == "bg1", "module meta/desc");
+    var param = Parse(FirstBytes(first, 6));
+    Assert(First(param, 2) == 4 && Math.Abs(FirstFloat(param, 4) - 50) < 0.01 && Math.Abs(FirstFloat(param, 5) - 50) < 0.01, "centered param 50%,50%");
+    Assert(First(param, 6) == 0, "fade-in layer base alpha 0");
+    Assert(First(param, 7) == 1, "background layer");
+    var image = Parse(FirstBytes(first, 7));
+    Assert(Str(FirstBytes(image, 1)) == "layer1.png", "image file");
+    Assert(Math.Abs(FirstFloat(image, 6) - 100) < 0.01 && Math.Abs(FirstFloat(image, 7) - 100) < 0.01, "image size percent");
+    var anims = first.Where(t => t.Field == 20).Select(t => Parse(t.Bytes)).ToList();
+    Assert(anims.Count == 3, "fade-in + fade-out + slide-up animations (got " + anims.Count + ")");
+    Assert(anims.Count(a => First(a, 1) == 10) == 2, "two alpha animations");
+    var moveAnim = anims.Single(a => First(a, 1) == 2);
+    Assert(Math.Abs(FirstFloat(moveAnim, 2) - 1000) < 0.01 && Math.Abs(FirstFloat(moveAnim, 3) - 1500) < 0.01, "move animation timing");
+    Assert(Math.Abs(FirstFloat(moveAnim, 4) - (50 + 50.0 / 720.0 * 100.0)) < 0.01 && Math.Abs(FirstFloat(moveAnim, 5) - 50) < 0.01, "slide from below to center");
+    var second = modules[1];
+    var p2 = Parse(FirstBytes(second, 6));
+    Assert(First(p2, 6) == 80, "no fade-in layer uses base opacity");
+    var a2 = second.Where(t => t.Field == 20).Select(t => Parse(t.Bytes)).ToList();
+    Assert(a2.Any(a => First(a, 1) == 1), "horizontal slide uses MoveX");
+    var secondImage = Parse(FirstBytes(second, 7));
+    Assert(Math.Abs(FirstFloat(secondImage, 6) - 80) < 0.01 && Math.Abs(FirstFloat(secondImage, 7) - 60) < 0.01, "second layer size");
+    Assert(MalodySkinFile.MapAnchor(5) == 4 && MalodySkinFile.MapAnchor(7) == 0 && MalodySkinFile.MapAnchor(1) == 6, "anchor mapping");
+    // CustomVideo module (type=5005): MalodyV SkinRuntimeVideo plays the chart's background video.
+    var vmodule = modules[2];
+    Assert(First(vmodule, 1) == 99 && First(vmodule, 2) == 5005, "video module usage=99 type=5005 (CustomVideo)");
+    var vmeta = Parse(FirstBytes(vmodule, 3));
+    Assert(Str(FirstBytes(vmeta, 3)) == "bgvideo", "video module desc");
+    var vparam = Parse(FirstBytes(vmodule, 6));
+    Assert(First(vparam, 2) == 4 && First(vparam, 6) == 100 && First(vparam, 7) == 1 && First(vparam, 8) == 8000, "video param center/alpha100/background/below layers");
+    var vimage = Parse(FirstBytes(vmodule, 7));
+    Assert(Str(FirstBytes(vimage, 1)) == "bg.mp4", "video file in Module.Image.file");
+    Assert(First(vimage, 4) == 100, "video fps=100 (playbackSpeed 1.0)");
+    Assert(First(vimage, 5) == 1, "video repeat=1 (looping)");
+    Assert(Math.Abs(FirstFloat(vimage, 6) - 100) < 0.01 && Math.Abs(FirstFloat(vimage, 7) - 100) < 0.01, "video size 100%x100%");
+});
+
+Test("SDVX arc/big notes: style, Luma round-trip and MalodyV conversions", () =>
+{
+    // Style normalization: arc default 0.5-lane width, 8 half-lane slots across 4 lanes.
+    var arcStyle = new VividNoteStyle(1, false, false, false)
+    {
+        Kind = 20,
+        SdvxWidthLanes = 0.5,
+        SdvxFreePlacement = false,
+        SdvxOutOfBounds = true,
+        SdvxSeamless = true,
+        SdvxEffect = 9,
+        Color = null
+    }.Normalized();
+    AssertEqual(arcStyle.Kind, 20, "arc kind kept");
+    Assert(Math.Abs(arcStyle.SdvxWidthLanes - 0.5) < 1e-9, "arc default width 0.5 lane");
+    Assert(arcStyle.SdvxOutOfBounds && arcStyle.SdvxSeamless && arcStyle.SdvxEffect == 9, "arc flags/effect kept");
+    Assert(arcStyle.Label.Contains("SDVX 音弧"), "arc label");
+    Assert(arcStyle.Color == "#3EC7FF", "arc default colour is an explicit chosen blue (no auto left/right colouring)");
+    Assert(arcStyle.SdvxOpacity == 50, "arc default opacity 50%");
+    AssertEqual(arcStyle.SdvxEffectStrength, 100, "arc default effect strength 100%");
+
+    var bigStyle = new VividNoteStyle(1, false, false, false)
+    {
+        Kind = 21, Width = 1, Strict = true, Mine = true, SdvxEffect = 5
+    }.Normalized();
+    AssertEqual(bigStyle.Kind, 21, "big note kind kept");
+    AssertEqual(bigStyle.Width, 2, "big note spans 2 lanes");
+    Assert(!bigStyle.Strict && !bigStyle.Mine, "big note ignores strict/mine");
+    AssertEqual(bigStyle.SdvxEffect, 5, "big note FX filter effect kept");
+    Assert(bigStyle.Color == "#FF9A2E", "big note default colour is explicit orange");
+    AssertEqual(bigStyle.SdvxOpacity, 50, "big note default opacity 50%");
+    AssertEqual(bigStyle.SdvxEffectStrength, 100, "big note default effect strength 100%");
+    var redArc = new VividNoteStyle(1, false, false, false) { Kind = 20, Color = "#FF5C68", SdvxOpacity = 25 }.Normalized();
+    Assert(redArc.Color == "#FF5C68", "arc keeps user-selected red regardless of position");
+    AssertEqual(redArc.SdvxOpacity, 25, "arc opacity option kept");
+
+    var chart = new ChartDocument
+    {
+        KeyCount = 4,
+        IsVivid4Ksp = true,
+        Metadata = new ChartMetadata { Title = "SDVX Test", Artist = "Tester", Creator = "me", Bpm = 120 }
+    };
+    chart.Vivid = VividChartData.CreateDefault(chart);
+    chart.Timing = [new TimingEvent { Beat = BeatPosition.Zero, Bpm = 120 }];
+    var arc = new ChartNote
+    {
+        Lane = 0,
+        Beat = BeatPosition.FromDouble(1),
+        EndBeat = BeatPosition.FromDouble(2),
+        VividType = 20,
+        VividWidth = 1,
+        VividColor = "#3EC7FF",
+        VividPlaySound = false,
+        BgStartX = 0.1875,
+        BgEndX = 0.8125,
+        BgStartWidth = 0.125,
+        BgEndWidth = 0.125,
+        BgCurveBefore = 0,
+        BgCurveAfter = 0,
+        SdvxFreePlacement = true,
+        SdvxOutOfBounds = true,
+        SdvxSeamless = true,
+        SdvxEffect = 12,
+        SdvxEffectStrength = 150,
+        SdvxWidthLanes = 0.5,
+        SdvxOpacity = 25
+    };
+    var bigSingle = new ChartNote
+    {
+        Lane = 0,
+        Beat = BeatPosition.FromDouble(3),
+        VividType = 21,
+        VividWidth = 2,
+        VividColor = null,
+        SdvxEffect = 2,
+        SdvxWidthLanes = 2
+    };
+    var bigHold = new ChartNote
+    {
+        Lane = 2,
+        Beat = BeatPosition.FromDouble(4),
+        EndBeat = BeatPosition.FromDouble(5),
+        VividType = 21,
+        VividWidth = 2,
+        SdvxEffect = 7,
+        SdvxWidthLanes = 2
+    };
+    var horizontalArc = new ChartNote
+    {
+        Lane = 2,
+        Beat = BeatPosition.FromDouble(6),
+        EndBeat = BeatPosition.FromDouble(6),
+        VividType = 20,
+        VividWidth = 1,
+        BgStartX = 0.5,
+        BgEndX = 0.75,
+        SdvxWidthLanes = 0.5
+    };
+    chart.Notes.AddRange([arc, bigSingle, bigHold, horizontalArc]);
+    chart.Normalize();
+
+    // Luma working copy round-trip keeps SDVX-specific metadata.
+    var json = MalodyMcSerializer.Serialize(chart);
+    Assert(json.Contains("luma_sdvx_seamless") && json.Contains("luma_sdvx_effect") && json.Contains("luma_sdvx_free") && json.Contains("luma_sdvx_oob") && json.Contains("luma_sdvx_strength"),
+        "SDVX luma fields written to working mc");
+    var parsed = MalodyMcSerializer.Parse(json);
+    var parsedArc = parsed.Notes.Single(n => n.VividType == 20 && n.EndBeat.HasValue && n.BgEndX > 0.5 && n.BgStartX < 0.5);
+    Assert(parsedArc.SdvxFreePlacement && parsedArc.SdvxOutOfBounds && parsedArc.SdvxSeamless &&
+           parsedArc.SdvxEffect == 12 && parsedArc.SdvxEffectStrength == 150 && Math.Abs(parsedArc.SdvxWidthLanes - 0.5) < 1e-9, "arc SDVX metadata round-trips");
+    Assert(Math.Abs(parsedArc.BgStartX - 0.1875) < 1e-9 && Math.Abs(parsedArc.BgEndX - 0.8125) < 1e-9, "arc endpoints round-trip");
+    Assert(!parsedArc.VividPlaySound, "arc key-sound switch round-trips");
+    // Find the arc with opacity (horizontalArc is created with default 50; first arc has 25).
+    var parsedOpacityArc = parsed.Notes.First(n => n.VividType == 20 && n.SdvxOpacity == 25);
+    Assert(parsedOpacityArc.SdvxOpacity == 25, "arc opacity survives Luma round-trip");
+    Assert(parsed.Notes.Count(n => n.VividType == 20) == 2, "both arcs (incl. horizontal) kept");
+    Assert(parsed.Notes.Count(n => n.VividType == 21) == 2, "both big notes kept");
+
+    // Export into MalodyV 4KSP (.vsc): arcs are Luma-only (not exported), FX big
+    // notes become a 2-lane bumper (single) or two ordinary holds (long).
+    var vsc = VividChartSerializer.SerializeVsc(chart);
+    Assert(vsc.Contains("1500.00,1,0,"), "FX single exported as 2-lane bumper type 1 lane 0");
+    Assert(vsc.Contains("2000.00,2,2,") && vsc.Contains("2000.00,2,3,"), "FX hold exported as holds in lanes 2 and 3");
+    Assert(!vsc.Contains("3000.00,"), "arcs (incl. horizontal) are not exported to MalodyV");
+    Assert(SdvxEffectCatalog.ValidFor(8, 20) && !SdvxEffectCatalog.ValidFor(8, 21) &&
+           SdvxEffectCatalog.ValidFor(4, 21) && SdvxEffectCatalog.All.Count == 16, "SDVX effect catalog validity");
+});
+
+Test("SDVX arcs/big notes: paste keeps overlapping-X arcs, mirror reflects X, playback video meta round-trips", () =>
+{
+    var chart = new ChartDocument
+    {
+        KeyCount = 4, IsVivid4Ksp = true,
+        Metadata = new ChartMetadata { Title = "SDVX Edit", Artist = "T", Creator = "me", Bpm = 120 }
+    };
+    chart.Vivid = VividChartData.CreateDefault(chart);
+    chart.Timing = [new TimingEvent { Beat = BeatPosition.Zero, Bpm = 120 }];
+    var arcA = new ChartNote { Lane = 0, Beat = BeatPosition.FromDouble(1), EndBeat = BeatPosition.FromDouble(1), VividType = 20, VividWidth = 1, VividColor = "#3EC7FF", BgStartX = 0.0625, BgEndX = 0.1875, SdvxWidthLanes = 0.5, SdvxOpacity = 50, SdvxSeamless = true };
+    var arcB = new ChartNote { Lane = 0, Beat = BeatPosition.FromDouble(1), EndBeat = BeatPosition.FromDouble(1), VividType = 20, VividWidth = 1, VividColor = "#3EC7FF", BgStartX = 0.3125, BgEndX = 0.4375, SdvxWidthLanes = 0.5, SdvxOpacity = 50 };
+    var big = new ChartNote { Lane = 0, Beat = BeatPosition.FromDouble(2), VividType = 21, VividWidth = 2, VividColor = "#FF9A2E", SdvxWidthLanes = 2, SdvxOpacity = 50 };
+    chart.Notes.AddRange([arcA, arcB, big]);
+    chart.Normalize();
+    var session = new EditorSession();
+    session.ReplaceDocument(chart, markDirty: false);
+    var ids = session.Document.Notes.Select(n => n.Id).ToArray();
+    var clipboard = MixedSelectionEditingService.Copy(session, ids, []);
+    var pasted = MixedSelectionEditingService.Paste(session, clipboard, new BeatPosition(4, 0, 1));
+    AssertEqual(pasted.NoteCount, 3, "both same-beat arcs and the big note paste");
+    var pastedArcs = session.Document.Notes.Where(n => n.VividType == 20 && n.Beat.Value >= 4).ToList();
+    AssertEqual(pastedArcs.Count, 2, "two arcs at different X are not deduplicated");
+    Assert(pastedArcs.Any(a => Math.Abs(a.BgStartX - 0.0625) < 1e-9) && pastedArcs.Any(a => Math.Abs(a.BgStartX - 0.3125) < 1e-9), "arc X positions kept");
+    Assert(pastedArcs.All(a => a.EndBeat.HasValue && Math.Abs(a.EndBeat.Value.Value - a.Beat.Value) < 1e-9), "horizontal arc EndBeat == Beat survives paste");
+
+    // Mirror pasted arcs: endpoints reflect around 0.5 and lane is recomputed.
+    var pastedIds = pasted.NoteIds.ToArray();
+    session.Selection.Clear();
+    session.Selection.UnionWith(pastedIds);
+    var mirrored = NoteMirrorEditingService.MirrorSelection(session, session.Selection);
+    Assert(mirrored >= 3, "mirror changed the arcs and the big note");
+    var mirroredArcs = session.Document.Notes.Where(n => n.VividType == 20 && n.Beat.Value >= 4).ToList();
+    Assert(mirroredArcs.Any(a => Math.Abs(a.BgStartX - 0.9375) < 1e-6 && Math.Abs(a.BgEndX - 0.8125) < 1e-6), "arc A mirrored X reflected");
+    Assert(mirroredArcs.Any(a => Math.Abs(a.BgStartX - 0.6875) < 1e-6 && Math.Abs(a.BgEndX - 0.5625) < 1e-6), "arc B mirrored X reflected");
+    var mirroredBig = session.Document.Notes.Single(n => n.VividType == 21 && n.Beat.Value >= 5);
+    AssertEqual(mirroredBig.Lane, 2, "big note mirrored from left pair to right pair");
+
+    // Playback video metadata round-trips.
+    chart.Metadata.PlaybackVideoFile = "luma_aligned_video.mp4";
+    chart.Metadata.VideoOffsetMs = 1234;
+    var json = MalodyMcSerializer.Serialize(chart);
+    Assert(json.Contains("_luma_playback_video") && json.Contains("luma_aligned_video.mp4"), "playback video meta written");
+    var reloaded = MalodyMcSerializer.Parse(json);
+    AssertEqual(reloaded.Metadata.PlaybackVideoFile, "luma_aligned_video.mp4", "playback video meta reloaded");
+});
+
+Test("Export helper bakes video offset, writes info.asm/info.json and sets playback video meta", () =>
+{
+    var ffmpeg = LumaChart.Application.Exporting.VideoAlignmentService.FindFfmpeg();
+    if (ffmpeg == null) return; // helper needs bundled tools/ffmpeg.exe (present in app output)
+    var dir = Path.Combine(Path.GetTempPath(), "luma_video_export_spec_" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(dir);
+    try
+    {
+        var source = Path.Combine(dir, "src.mp4");
+        var psi = new System.Diagnostics.ProcessStartInfo
+        {
+            FileName = ffmpeg,
+            Arguments = $"-y -hide_banner -loglevel error -f lavfi -i color=c=blue:s=160x90:d=2 -c:v libx264 -pix_fmt yuv420p \"{source}\"",
+            UseShellExecute = false, RedirectStandardError = true, CreateNoWindow = true
+        };
+        using (var proc = System.Diagnostics.Process.Start(psi)!)
+        {
+            proc.StandardError.ReadToEnd();
+            Assert(proc.WaitForExit(15000) && proc.ExitCode == 0, "ffmpeg can generate the fixture video");
+        }
+        var chart = new ChartDocument
+        {
+            KeyCount = 4, IsVivid4Ksp = true,
+            FilePath = Path.Combine(dir, "chart.mc"),
+            Metadata = new ChartMetadata { Title = "Video Export", Creator = "me", VideoFile = "src.mp4", VideoOffsetMs = 500 }
+        };
+        LumaChart.Application.Exporting.ChartPlaybackSkinWriter.ApplyExportAsync(chart).GetAwaiter().GetResult();
+        AssertEqual(chart.Metadata.PlaybackVideoFile, "luma_aligned_video.mp4", "playback video points at baked file");
+        AssertEqual(chart.Metadata.StoryboardSkinFile, "info.asm", "skin file is info.asm");
+        Assert(File.Exists(Path.Combine(dir, "luma_aligned_video.mp4")), "aligned video generated");
+        Assert(File.Exists(Path.Combine(dir, "info.asm")) && File.Exists(Path.Combine(dir, "info.json")), "MalodyV skin pair written");
+        var asm = File.ReadAllBytes(Path.Combine(dir, "info.asm"));
+        Assert(System.Text.Encoding.UTF8.GetString(asm).Contains("luma_aligned_video.mp4"), "info.asm references aligned video");
+    }
+    finally
+    {
+        try { Directory.Delete(dir, recursive: true); } catch { }
+    }
+});
+
+Test("Localizer replaces stale info.asm/info.json/aligned video instead of creating info_2.asm", () =>
+{
+    var root = Path.Combine(Path.GetTempPath(), "luma_localizer_spec_" + Guid.NewGuid().ToString("N"));
+    var cache = Path.Combine(root, "cache");
+    var chart = Path.Combine(root, "chart");
+    Directory.CreateDirectory(cache);
+    Directory.CreateDirectory(chart);
+    try
+    {
+        File.WriteAllText(Path.Combine(cache, "info.asm"), "NEW-SKIN: luma_aligned_video.mp4");
+        File.WriteAllText(Path.Combine(cache, "info.json"), "{\"title\":\"new\"}");
+        File.WriteAllText(Path.Combine(cache, "luma_aligned_video.mp4"), "NEW-ALIGNED-VIDEO");
+        File.WriteAllText(Path.Combine(chart, "info.asm"), "OLD-SKIN: original.mp4");
+        File.WriteAllText(Path.Combine(chart, "info.json"), "{\"title\":\"old\"}");
+        File.WriteAllText(Path.Combine(chart, "luma_aligned_video.mp4"), "OLD-ALIGNED-VIDEO");
+        File.WriteAllText(Path.Combine(chart, "info_2.asm"), "OLD-COLLISION");
+        var document = new ChartDocument
+        {
+            KeyCount = 4, IsVivid4Ksp = true,
+            FilePath = Path.Combine(cache, "working.mc"),
+            Metadata = new ChartMetadata
+            {
+                Title = "Skin", Creator = "me", VideoFile = "orig.mp4",
+                StoryboardSkinFile = "info.asm", PlaybackVideoFile = "luma_aligned_video.mp4"
+            }
+        };
+        DesktopChartAssetLocalizer.LocalizeAsync(
+            document, Path.Combine(cache, "working.mc"), Path.Combine(chart, "1793196700.mc"), CancellationToken.None)
+            .GetAwaiter().GetResult();
+        AssertEqual(document.Metadata.StoryboardSkinFile, "info.asm", "skin reference stays canonical");
+        AssertEqual(document.Metadata.PlaybackVideoFile, "luma_aligned_video.mp4", "aligned reference stays canonical");
+        AssertEqual(File.ReadAllText(Path.Combine(chart, "info.asm")), "NEW-SKIN: luma_aligned_video.mp4", "stale info.asm is overwritten");
+        AssertEqual(File.ReadAllText(Path.Combine(chart, "info.json")), "{\"title\":\"new\"}", "info.json is overwritten with its skin");
+        AssertEqual(File.ReadAllText(Path.Combine(chart, "luma_aligned_video.mp4")), "NEW-ALIGNED-VIDEO", "stale aligned video is overwritten");
+        Assert(!File.Exists(Path.Combine(chart, "info_3.asm")), "no new suffixed skin files are generated");
+    }
+    finally
+    {
+        try { Directory.Delete(root, recursive: true); } catch { }
+    }
+});
+
+Test("Localizer heals an old info_2.asm reference back to loadable info.asm", () =>
+{
+    var root = Path.Combine(Path.GetTempPath(), "luma_localizer_heal_spec_" + Guid.NewGuid().ToString("N"));
+    var cache = Path.Combine(root, "cache");
+    var chart = Path.Combine(root, "chart");
+    Directory.CreateDirectory(cache);
+    Directory.CreateDirectory(chart);
+    try
+    {
+        File.WriteAllText(Path.Combine(cache, "info_2.asm"), "HEALED-SKIN: luma_aligned_video.mp4");
+        File.WriteAllText(Path.Combine(chart, "info.asm"), "OLD-SKIN: original.mp4");
+        var document = new ChartDocument
+        {
+            KeyCount = 4, IsVivid4Ksp = true,
+            FilePath = Path.Combine(cache, "working.mc"),
+            Metadata = new ChartMetadata { Title = "Heal", Creator = "me", StoryboardSkinFile = "info_2.asm" }
+        };
+        DesktopChartAssetLocalizer.LocalizeAsync(
+            document, Path.Combine(cache, "working.mc"), Path.Combine(chart, "1793196700.mc"), CancellationToken.None)
+            .GetAwaiter().GetResult();
+        AssertEqual(document.Metadata.StoryboardSkinFile, "info.asm", "collision suffix is removed from metadata");
+        AssertEqual(File.ReadAllText(Path.Combine(chart, "info.asm")), "HEALED-SKIN: luma_aligned_video.mp4", "suffixed skin content heals info.asm");
+    }
+    finally
+    {
+        try { Directory.Delete(root, recursive: true); } catch { }
+    }
+});
+
+Test("Full package export overwrites canonical info.asm/aligned video with the working copy (no info_3/old-video mismatch)", () =>
+{
+    var ffmpeg = LumaChart.Application.Exporting.VideoAlignmentService.FindFfmpeg();
+    if (ffmpeg == null) return;
+    var root = Path.Combine(Path.GetTempPath(), "luma_export_skin_spec_" + Guid.NewGuid().ToString("N"));
+    var cache = Path.Combine(root, "cache");
+    var source = Path.Combine(root, "source");
+    var scratch = Path.Combine(root, "scratch");
+    Directory.CreateDirectory(cache);
+    Directory.CreateDirectory(source);
+    Directory.CreateDirectory(scratch);
+    try
+    {
+        var video = Path.Combine(cache, "orig.mp4");
+        var psi = new System.Diagnostics.ProcessStartInfo
+        {
+            FileName = ffmpeg,
+            Arguments = $"-y -hide_banner -loglevel error -f lavfi -i color=c=blue:s=160x90:d=2 -c:v libx264 -pix_fmt yuv420p \"{video}\"",
+            UseShellExecute = false, RedirectStandardError = true, CreateNoWindow = true
+        };
+        using (var proc = System.Diagnostics.Process.Start(psi)!)
+        {
+            proc.StandardError.ReadToEnd();
+            Assert(proc.WaitForExit(15000) && proc.ExitCode == 0, "ffmpeg can generate the package fixture video");
+        }
+        File.Copy(video, Path.Combine(source, "orig.mp4"));
+        File.WriteAllText(Path.Combine(cache, "audio.ogg"), "AUDIO");
+        File.WriteAllText(Path.Combine(source, "audio.ogg"), "AUDIO");
+        File.WriteAllText(Path.Combine(cache, "info.asm"), "cache old skin");
+        File.WriteAllText(Path.Combine(cache, "info.json"), "cache old info json");
+        File.WriteAllText(Path.Combine(cache, "luma_aligned_video.mp4"), "cache old aligned");
+        // Stale files already in the source library folder, like the user's chart folder.
+        File.WriteAllText(Path.Combine(source, "info.asm"), "STALE-ORIGINAL-SKIN");
+        File.WriteAllText(Path.Combine(source, "info_2.asm"), "STALE-COLLISION-SKIN");
+        File.WriteAllText(Path.Combine(source, "info.json"), "{\"title\":\"stale\"}");
+        File.WriteAllText(Path.Combine(source, "luma_aligned_video.mp4"), "STALE-OLD-ALIGNED-VIDEO");
+        File.WriteAllText(Path.Combine(source, "1793196700.mc"), "{\"meta\":{\"mode\":0},\"note\":[]}");
+        var chart = new ChartDocument
+        {
+            KeyCount = 4, IsVivid4Ksp = true,
+            FilePath = Path.Combine(cache, "working.mc"),
+            Timing = [new TimingEvent { Beat = BeatPosition.Zero, Bpm = 120 }],
+            Metadata = new ChartMetadata
+            {
+                Title = "Skin Export", Artist = "Artist", Creator = "me", Bpm = 120,
+                AudioFile = "audio.ogg", VideoFile = "orig.mp4", VideoOffsetMs = 500,
+                StoryboardSkinFile = "info.asm", PlaybackVideoFile = "luma_aligned_video.mp4"
+            }
+        };
+        chart.Vivid = VividChartData.CreateDefault(chart);
+        var archive = Path.Combine(root, "out.mcz");
+        LumaChart.Application.Exporting.MalodyFullPackageExportService.ExportAsync(
+            new LumaChart.Application.Exporting.MalodyFullPackageExportRequest(
+                chart, Path.Combine(source, "1793196700.mc"), archive, scratch))
+            .GetAwaiter().GetResult();
+        var cacheSkin = File.ReadAllBytes(Path.Combine(cache, "info.asm"));
+        var cacheAligned = File.ReadAllBytes(Path.Combine(cache, "luma_aligned_video.mp4"));
+        using var zip = ZipFile.OpenRead(archive);
+        var mcEntry = zip.Entries.First(e => e.FullName.EndsWith(".mc", StringComparison.OrdinalIgnoreCase));
+        using (var reader = new StreamReader(mcEntry.Open()))
+        {
+            var json = JsonNode.Parse(reader.ReadToEnd())!;
+            var meta = json["meta"]!;
+            AssertEqual(meta["mode_ext"]!["skin"]!.GetValue<string>(), "info.asm", "exported chart references canonical info.asm");
+            AssertEqual(meta["_luma_playback_video"]!.GetValue<string>(), "luma_aligned_video.mp4", "exported chart references canonical aligned video");
+        }
+        byte[] EntryBytes(string name)
+        {
+            var entry = zip.Entries.Single(e => e.FullName.Equals(name, StringComparison.OrdinalIgnoreCase));
+            using var stream = entry.Open();
+            using var ms = new MemoryStream();
+            stream.CopyTo(ms);
+            return ms.ToArray();
+        }
+        CollectionEqual(EntryBytes("info.asm"), cacheSkin, "exported info.asm is the fresh cache skin (not stale source copy or renamed info_3)");
+        CollectionEqual(EntryBytes("luma_aligned_video.mp4"), cacheAligned, "exported aligned video is the fresh cache video");
+        Assert(!System.Text.Encoding.UTF8.GetString(cacheSkin).Contains("info_2.asm"), "skin content does not point at a collision-suffixed skin");
+        Assert(System.Text.Encoding.UTF8.GetString(cacheSkin).Contains("luma_aligned_video.mp4"), "fresh skin points at luma_aligned_video.mp4");
+    }
+    finally
+    {
+        try { Directory.Delete(root, recursive: true); } catch { }
+    }
+});
+
+
+Test("Arc multi-curve kinds and sky notes persist, normalize and validate correctly", () =>
+{
+    var chart = new ChartDocument
+    {
+        KeyCount = 4, IsVivid4Ksp = true,
+        Metadata = new ChartMetadata { Title = "Arc & Sky", Artist = "T", Creator = "me", Bpm = 120 },
+        Timing = [new TimingEvent { Beat = BeatPosition.Zero, Bpm = 120 }]
+    };
+    chart.Vivid = VividChartData.CreateDefault(chart);
+    var curves = VividNoteStyle.ArcCurveTypes;
+    var i = 0;
+    foreach (var curve in curves)
+    {
+        chart.Notes.Add(new ChartNote
+        {
+            Id = Guid.NewGuid(), Lane = 0, Beat = BeatPosition.FromDouble(1 + i * 2), EndBeat = BeatPosition.FromDouble(1.75 + i * 2),
+            VividType = 22, VividWidth = 1, VividColor = "#C49CFF", BgStartX = 0.0625, BgEndX = 0.9375,
+            BgStartWidth = 0.125, BgEndWidth = 0.125, SdvxWidthLanes = 0.5, SdvxOpacity = 50, SdvxCurveType = curve
+        });
+        i++;
+    }
+    var skyA = new ChartNote
+    {
+        Id = Guid.NewGuid(), Lane = 0, Beat = BeatPosition.FromDouble(30), VividType = 23, VividWidth = 1,
+        VividColor = "#3EC7FF", BgStartX = 0.13, SdvxWidthLanes = 1, SdvxOpacity = 50
+    };
+    var skyB = new ChartNote
+    {
+        Id = Guid.NewGuid(), Lane = 0, Beat = BeatPosition.FromDouble(30), VividType = 23, VividWidth = 1,
+        VividColor = "#3EC7FF", BgStartX = 0.61, SdvxWidthLanes = 1, SdvxOpacity = 50
+    };
+    var normal = new ChartNote { Id = Guid.NewGuid(), Lane = 0, Beat = BeatPosition.FromDouble(30), VividType = 0, VividWidth = 1 };
+    chart.Notes.AddRange([skyA, skyB, normal]);
+    chart.Normalize();
+    Assert(chart.Notes.Where(n => n.VividType == 22).Select(n => VividNoteStyle.FromNote(n).SdvxCurveType)
+        .SequenceEqual(curves), "all Arc curve types survive Normalize");
+    var normalizedSkies = chart.Notes.Where(n => n.VividType == 23).ToList();
+    AssertEqual(normalizedSkies.Count, 2, "both sky notes kept");
+    Assert(normalizedSkies.Any(n => Math.Abs(n.BgStartX - 0.13) < 1e-9) && normalizedSkies.Any(n => Math.Abs(n.BgStartX - 0.61) < 1e-9), "sky free X keeps exact positions");
+    Assert(normalizedSkies.All(n => n.EndBeat == null), "sky notes are not holds");
+    AssertEqual(VividNoteStyle.FromNote(normalizedSkies[0]).Kind, 23, "sky kind read back");
+    // The two sky notes at different X and the normal tap overlap in lane 0, but
+    // this is not an error: sky notes only flag complete (beat+X+width) overlap.
+    Assert(!ChartValidator.Validate(chart).Any(issue => issue.Message.Contains("重叠")), "different-X sky notes and normal notes do not trigger overlap");
+    // Round-trip the new curve and sky fields through the native MC serializer.
+    var json = MalodyMcSerializer.Serialize(chart);
+    var parsed = MalodyMcSerializer.Parse(json);
+    parsed.Normalize();
+    Assert(parsed.Notes.Where(n => n.VividType == 22).Select(n => VividNoteStyle.FromNote(n).SdvxCurveType)
+        .OrderBy(x => x).SequenceEqual(curves.OrderBy(x => x)), "Arc curve types round-trip through MC");
+    AssertEqual(parsed.Notes.Count(n => n.VividType == 23), 2, "sky notes round-trip through MC");
+    Assert(parsed.Notes.Where(n => n.VividType == 23).Any(n => Math.Abs(n.BgStartX - 0.61) < 1e-9), "sky X round-trips through MC");
+    // Exact duplicate sky note IS complete overlap and must be flagged.
+    var dup = normalizedSkies[0].Clone();
+    dup.Id = Guid.NewGuid();
+    chart.Notes.Add(dup);
+    Assert(ChartValidator.Validate(chart).Any(issue => issue.Message.Contains("完全重叠的天键")), "complete sky overlap is reported");
+});
+
+Test("OOB line positions use 1:1 timeline numbering: 5 -> 7 = beat 4 -> 6, 32,1/4 = beat 31.25", () =>
+{
+    Assert(VividMeasureLine.TryParse("5", out var first, out var firstCanonical), "5 parses");
+    Assert(Math.Abs(first - 4.0) < 1e-9, $"line 5 = stored beat 4, got {first}");
+    AssertEqual(firstCanonical, "5", "canonical line 5");
+    Assert(VividMeasureLine.TryParse("7", out var last, out var lastCanonical), "7 parses");
+    Assert(Math.Abs(last - 6.0) < 1e-9, $"line 7 = stored beat 6, got {last}");
+    AssertEqual(lastCanonical, "7", "canonical line 7");
+    AssertEqual(VividMeasureLine.Format(4.0), "5", "stored beat 4 formats as display line 5");
+    AssertEqual(VividMeasureLine.Format(6.0), "7", "stored beat 6 formats as display line 7");
+    // Regression for "set 5-7 but it appeared at 17-25": old conversion multiplied by 4.
+    Assert(Math.Abs((first + 1.0) - 5.0) < 1e-9 && Math.Abs((last + 1.0) - 7.0) < 1e-9,
+        "timeline display lines for stored beats 4..6 are 5..7, not 17..25");
+
+    Assert(VividMeasureLine.TryParse("32,1/4", out var beat, out var canonical), "32,1/4 parses");
+    Assert(Math.Abs(beat - 31.25) < 1e-9, $"32,1/4 = line 32 + 1/4 = stored beat 31.25, got {beat}");
+    AssertEqual(canonical, "32,1/4", "canonical keeps the exact fraction");
+    Assert(VividMeasureLine.TryParse("24.5", out var decimalBeat, out var decimalCanonical), "24.5 decimal parses");
+    Assert(Math.Abs(decimalBeat - 23.5) < 1e-9, $"24.5 = line 24 + 1/2 = stored beat 23.5, got {decimalBeat}");
+    AssertEqual(decimalCanonical, "24,1/2", "decimal converts to exact mixed fraction");
+    Assert(VividMeasureLine.TryParse("24,1/2", out var mixedBeat, out _), "24,1/2 still parses");
+    Assert(Math.Abs(mixedBeat - decimalBeat) < 1e-9, "24.5 equals 24,1/2");
+    Assert(VividMeasureLine.TryParse("32", out var lineStart), "bare line number parses");
+    Assert(Math.Abs(lineStart - 31.0) < 1e-9, "line 32 = stored beat 31");
+    AssertEqual(VividMeasureLine.Format(31.25), "32,1/4", "stored beat 31.25 formats as 32,1/4");
+    AssertEqual(VividMeasureLine.Format(31.0), "32", "stored beat 31 formats as 32");
+    Assert(VividMeasureLine.TryParse("32，1/4", out var fullWidth, out var fullCanonical), "full-width comma accepted");
+    Assert(Math.Abs(fullWidth - 31.25) < 1e-9 && fullCanonical == "32,1/4", "full-width comma normalizes to 32,1/4");
+    Assert(VividMeasureLine.TryParse("32,5/4", out var improper, out var improperCanonical), "improper fraction accepted");
+    Assert(Math.Abs(improper - 32.25) < 1e-9 && improperCanonical == "33,1/4", $"32,5/4 folds to 33,1/4, got {improperCanonical} @ {improper}");
+    Assert(!VividMeasureLine.TryParse("0,1/4", out _), "line numbers are 1-based");
+    Assert(!VividMeasureLine.TryParse("32,1/0", out _), "zero denominator rejected");
+    Assert(!VividMeasureLine.TryParse("abc", out _), "garbage rejected");
+});
+
+Test("OOB track position is a lane position (not count), schema v3 persists exact line points, and v2 5..7 data is repaired", () =>
+{
+    // Old files without explicit version had 0..32 segments synthesized by the old
+    // fallback; those must not reappear as unconfigured ghost tracks.
+    var legacy = (JsonObject)JsonNode.Parse("""
+    {
+      "oobPlacement": true,
+      "oobLeft": 1, "oobRight": 2, "oobStart": 34, "oobEnd": 40,
+      "oobTracks": [
+        { "side": -1, "columns": 1, "start": 0, "end": 32 },
+        { "side": 1, "columns": 1, "start": 0, "end": 32 }
+      ]
+    }
+    """)!;
+    var migrated = VividChartData.FromJson(legacy);
+    AssertEqual(migrated.OutOfBoundsTracks.Count, 0, "legacy 0..32 auto defaults are removed");
+    AssertEqual(migrated.EffectiveOobTracks().Count, 0, "enabled OOB with no explicit segments draws nothing");
+
+    // Legacy global fields alone must not synthesize a segment either.
+    var legacyFieldsOnly = (JsonObject)JsonNode.Parse("""
+    { "oobPlacement": true, "oobLeft": 2, "oobRight": 2, "oobStart": 0, "oobEnd": 32 }
+    """)!;
+    AssertEqual(VividChartData.FromJson(legacyFieldsOnly).EffectiveOobTracks().Count, 0,
+        "legacy oobLeft/oobRight/oobStart/oobEnd no longer create whole-track OOB segments");
+
+    // A v2 file saved by 0.1.19 stored stale beats 16..24 for points "5".."7".
+    // v3 must re-read the user-visible line points 5..7 as exact beats 4..6.
+    var v2File = (JsonObject)JsonNode.Parse("""
+    {
+      "oobPlacement": true,
+      "oobTracksVersion": 2,
+      "oobTracks": [
+        { "side": -1, "columns": 1, "start": 16, "end": 24, "startPoint": "5", "endPoint": "7" }
+      ]
+    }
+    """)!;
+    var v2Restored = VividChartData.FromJson(v2File);
+    AssertEqual(v2Restored.OutOfBoundsTracks.Count, 1, "v2 explicit segment is kept");
+    Assert(Math.Abs(v2Restored.OutOfBoundsTracks[0].StartBeat - 4.0) < 1e-9, "v2 5..7 is repaired to beat 4..6");
+    Assert(Math.Abs(v2Restored.OutOfBoundsTracks[0].EndBeat - 6.0) < 1e-9, "v2 end point 7 -> beat 6");
+    AssertEqual(v2Restored.OutOfBoundsTracks[0].Position, 1, "legacy columns=1 becomes position 1");
+    AssertEqual(v2Restored.OutOfBoundsTracks[0].ColumnFor(4), -1, "left position 1 is the lane nearest the regular track");
+    AssertEqual(VividMeasureLine.Format(v2Restored.OutOfBoundsTracks[0].StartBeat), "5", "rail line 5 round-trips");
+    AssertEqual(VividMeasureLine.Format(v2Restored.OutOfBoundsTracks[0].EndBeat), "7", "rail line 7 round-trips");
+
+    // Position semantics: 1 is nearest the regular track on both sides.
+    var left3 = new VividOobTrack { Side = -1, Position = 3, StartBeat = 4, EndBeat = 6, StartPoint = "5", EndPoint = "7" };
+    var right3 = new VividOobTrack { Side = 1, Position = 3, StartBeat = 4, EndBeat = 6, StartPoint = "5", EndPoint = "7" };
+    AssertEqual(left3.ColumnFor(4), -3, "left position 3 = column -3 (third lane to the left, near->far)");
+    AssertEqual(right3.ColumnFor(4), 6, "right position 3 = column keyCount+2 = 6 (third lane to the right)");
+    AssertEqual(new VividOobTrack { Side = -1, Position = 1 }.ColumnFor(4), -1, "left position 1 = column -1");
+    AssertEqual(new VividOobTrack { Side = 1, Position = 1 }.ColumnFor(4), 4, "right position 1 = column keyCount");
+
+    // Schema v3 data is authoritative and persists position + exact point text.
+    var data = new VividChartData { OutOfBoundsPlacementEnabled = true };
+    data.OutOfBoundsTracks.Add(new VividOobTrack
+    {
+        Side = 1, Position = 2, StartBeat = 4, EndBeat = 6,
+        StartPoint = "4", EndPoint = "6"
+    });
+    data.OutOfBoundsTracks.Add(new VividOobTrack
+    {
+        Side = -1, Position = 1, StartBeat = 0, EndBeat = 8,
+        StartPoint = "0", EndPoint = "8"
+    });
+    var saved = data.ToJson();
+    AssertEqual(saved["oobTracksVersion"]!.GetValue<int>(), VividChartData.OobTracksCurrentVersion,
+        "line schema version is persisted");
+    AssertEqual(saved["oobTracks"]![0]!["position"]!.GetValue<int>(), 2, "position (not count) persisted");
+    AssertEqual(saved["oobTracks"]![0]!["startPoint"]!.GetValue<string>(), "4", "start beat text persisted");
+    AssertEqual(saved["oobTracks"]![0]!["endPoint"]!.GetValue<string>(), "6", "end beat text persisted");
+    var restored = VividChartData.FromJson(saved);
+    AssertEqual(restored.OutOfBoundsTracks.Count, 2, "explicit segments survive JSON round-trip");
+    AssertEqual(restored.OutOfBoundsTracks[0].Position, 2, "position survives JSON round-trip");
+    AssertEqual(restored.OutOfBoundsTracks[0].StartPoint, "4", "start beat unchanged after load");
+    AssertEqual(restored.OutOfBoundsTracks[0].EndPoint, "6", "end beat unchanged after load");
+    Assert(Math.Abs(restored.OutOfBoundsTracks[0].StartBeat - 4.0) < 1e-9, "stored beat 4 matches beat text 4");
+    Assert(Math.Abs(restored.OutOfBoundsTracks[0].EndBeat - 6.0) < 1e-9, "stored beat 6 matches beat text 6");
+    AssertEqual(restored.OutOfBoundsTracks[1].Position, 1, "second segment keeps position 1");
+    Assert(Math.Abs(restored.OutOfBoundsTracks[1].EndBeat - 8.0) < 1e-9, "explicit line 1..9 stays beat 0..8");
+
+    // Native .mc round-trip is what the editor saves.
+    var chart = new ChartDocument
+    {
+        IsVivid4Ksp = true,
+        KeyCount = 4,
+        Metadata = new ChartMetadata { Title = "OOB Line", Artist = "T", Creator = "C", Bpm = 120 }
+    };
+    chart.Vivid = VividChartData.CreateDefault(chart);
+    chart.Vivid.OutOfBoundsPlacementEnabled = true;
+    chart.Vivid.OutOfBoundsTracks = data.OutOfBoundsTracks.Select(t => t.Clone()).ToList();
+    chart.Notes.Add(new ChartNote { Lane = 0, Beat = BeatPosition.FromDouble(4), VividType = 0, OverflowColumn = 5 });
+    var json = MalodyMcSerializer.Serialize(chart);
+    var parsed = MalodyMcSerializer.Parse(json);
+    Assert(parsed.Vivid != null && parsed.Vivid.OutOfBoundsTracks.Count == 2, "MC save keeps both OOB tracks");
+    AssertEqual(parsed.Vivid!.OutOfBoundsTracks[0].Position, 2, "MC save keeps position 2");
+    AssertEqual(parsed.Vivid.OutOfBoundsTracks[0].EndPoint, "6", "MC save keeps beat 6 endpoint");
+    AssertEqual(parsed.Notes.Single().OverflowColumn, 5, "MC save keeps the note OOB column");
+    Assert(Math.Abs(parsed.Vivid.OutOfBoundsTracks[0].StartBeat - 4.0) < 1e-9, "MC save keeps beat 4");
+    AssertEqual(parsed.Vivid.OutOfBoundsTracks[1].EndPoint, "8", "MC save keeps beat 0..8 range");
+});
+
+Test("OOB background decoration keeps its custom shape, width and edited center through Normalize", () =>
+{
+    var chart = new ChartDocument
+    {
+        IsVivid4Ksp = true,
+        KeyCount = 4,
+        Metadata = new ChartMetadata { Title = "OOB BG", Artist = "T", Creator = "C", Bpm = 120 }
+    };
+    chart.Vivid = VividChartData.CreateDefault(chart);
+    chart.Vivid.OutOfBoundsPlacementEnabled = true;
+    chart.Vivid.OutOfBoundsTracks.Add(new VividOobTrack
+    {
+        Side = 1, Position = 4, StartBeat = 31, EndBeat = 36, StartPoint = "32", EndPoint = "37"
+    });
+    var note = new ChartNote
+    {
+        Lane = 0, Beat = BeatPosition.FromDouble(124), EndBeat = BeatPosition.FromDouble(132),
+        VividType = 10, VividWidth = 1, OverflowColumn = 4,
+        BgFreeBounds = true,
+        BgStartX = 1.02, BgEndX = 1.10, BgStartWidth = 0.10, BgEndWidth = 0.16,
+        BgCurveBefore = 2, BgCurveAfter = 3,
+        BgNodes =
+        [
+            new VividBgNode { Beat = 124, X = 1.02, Width = 0.10, CurveAfter = 2 },
+            new VividBgNode { Beat = 132, X = 1.10, Width = 0.16, CurveAfter = 3 }
+        ]
+    };
+    chart.Notes.Add(note);
+    chart.Normalize();
+    var normalized = chart.Notes.Single();
+    Assert(normalized.BgFreeBounds, "OOB background stays free-bound");
+    Assert(normalized.BgNodes is { Count: 2 }, "two shape nodes kept");
+    Assert(Math.Abs(normalized.BgNodes![0].X - 1.02) < 1e-9 && Math.Abs(normalized.BgNodes[1].X - 1.10) < 1e-9,
+        "custom node X centers are not snapped to the column center");
+    Assert(Math.Abs(normalized.BgNodes[0].Width - 0.10) < 1e-9 && Math.Abs(normalized.BgNodes[1].Width - 0.16) < 1e-9,
+        "narrow/custom widths are preserved (not filled to full track width)");
+    Assert(normalized.BgNodes[0].CurveAfter == 2 && normalized.BgNodes[1].CurveAfter == 3,
+        "shape curves are preserved");
+    // Simulate the panel's center-slider edit: large OOB center and narrow width.
+    normalized.BgNodes[0].X = 2.0; normalized.BgNodes[0].Width = 0.08;
+    normalized.BgNodes[1].X = 2.25; normalized.BgNodes[1].Width = 0.12;
+    normalized.BgStartX = 2.0; normalized.BgEndX = 2.25;
+    normalized.BgStartWidth = 0.08; normalized.BgEndWidth = 0.12;
+    chart.Normalize();
+    var edited = chart.Notes.Single();
+    Assert(Math.Abs(edited.BgNodes![0].X - 2.0) < 1e-9 && Math.Abs(edited.BgNodes[1].X - 2.25) < 1e-9,
+        "center edit in a far OOB column (normalized 2.0..2.25 = 200%..225%) survives Normalize");
+    Assert(Math.Abs(edited.BgStartX - 2.0) < 1e-9 && Math.Abs(edited.BgEndX - 2.25) < 1e-9,
+        "start/end center mirrors updated nodes");
+    Assert(Math.Abs(edited.BgNodes![0].Width - 0.08) < 1e-9 && Math.Abs(edited.BgNodes[1].Width - 0.12) < 1e-9,
+        "edited narrow widths remain exact");
+});
+
+Test("View distance mode defaults to perspective and persists legacy scale as an option", () =>
+{
+    var data = new VividChartData { ViewDistancePercent = 80 };
+    var json = data.ToJson();
+    AssertEqual(json["viewDistanceMode"]!.GetValue<string>(), "perspective", "perspective is the default mode");
+    var restored = VividChartData.FromJson(json);
+    Assert(restored.ViewDistanceMode == VividViewDistanceMode.Perspective, "perspective survives round-trip");
+    AssertEqual(restored.ViewDistancePercent, 80, "view distance percent survives round-trip");
+    var legacy = (JsonObject)JsonNode.Parse("""{"viewDistancePercent": -50, "viewDistanceMode": "scale"}""")!;
+    var legacyRestored = VividChartData.FromJson(legacy);
+    Assert(legacyRestored.ViewDistanceMode == VividViewDistanceMode.Scale, "legacy scale mode can be selected/persisted");
+    var oldFile = (JsonObject)JsonNode.Parse("""{"viewDistancePercent": 40}""")!;
+    Assert(VividChartData.FromJson(oldFile).ViewDistanceMode == VividViewDistanceMode.Perspective,
+        "old files without a mode default to perspective");
+    // Far/near perspective: positive = farther (smaller beat spacing + smaller notes), horizontal track unchanged.
+    Assert(Math.Abs(VividChartData.ViewDistancePerspectiveScale(0) - 1.0) < 1e-9, "0% perspective is neutral");
+    Assert(Math.Abs(VividChartData.ViewDistancePerspectiveScale(100) - 0.5) < 1e-9, "+100% halves vertical beat spacing");
+    Assert(Math.Abs(VividChartData.ViewDistancePerspectiveScale(200) - 0.25) < 1e-9, "+200% quarters vertical beat spacing");
+    Assert(Math.Abs(VividChartData.ViewDistancePerspectiveScale(-100) - 2.0) < 1e-9, "-100% doubles vertical beat spacing");
+    Assert(VividChartData.ViewDistanceNoteHeightScale(100) < 1.0, "far view makes note height smaller");
+    Assert(VividChartData.ViewDistanceNoteHeightScale(-100) > 1.0, "near view makes note height larger");
+    Assert(VividChartData.ViewDistanceNoteHeightScale(0) == 1.0, "0% keeps note height");
+    Assert(Math.Abs(VividChartData.ViewDistanceLegacyTrackScale(50) - 1.5) < 1e-9, "legacy scale mode still grows track width");
+    // Raised-camera perspective: far beats compress non-linearly, top objects converge/shrink.
+    const double span = 1000;
+    Assert(Math.Abs(VividChartData.ViewDistanceProjectVertical(400, span, 0) - 400) < 1e-9, "0% perspective is linear");
+    var far = VividChartData.ViewDistanceProjectVertical(1000, span, 100);
+    Assert(far < 1000 && far > 0, "+100% perspective compresses far distance toward horizon");
+    Assert(Math.Abs(VividChartData.ViewDistanceUnprojectVertical(far, span, 100) - 1000) < 1e-6, "perspective inverse restores linear distance");
+    var near = VividChartData.ViewDistanceProjectVertical(400, span, -100);
+    Assert(Math.Abs(near - 800) < 1e-9, "-100% moves camera closer (distance expands)");
+    var topScale = VividChartData.ViewDistancePerspectiveScale(100, 1.0);
+    Assert(topScale < 1.0 && VividChartData.ViewDistancePerspectiveScale(100, 0.0) == 1.0,
+        "raised camera shrinks objects toward the horizon, not the judgement line");
+});
+
+Test("Editor scroll preview applies native timing Scroll+Jump and 4KSP VSM velocity, with off = identity", () =>
+{
+    var doc = new ChartDocument
+    {
+        KeyCount = 4,
+        IsVivid4Ksp = true,
+        Metadata = new ChartMetadata { Title = "SV Preview", Artist = "T", Creator = "C", Bpm = 120 },
+        Timing =
+        [
+            new TimingEvent { Beat = BeatPosition.Zero, Bpm = 120 },
+            new TimingEvent { Beat = BeatPosition.FromDouble(2), Effect = TimingEffectKind.Scroll, EffectValue = 0.5 },
+            new TimingEvent { Beat = BeatPosition.FromDouble(2), Effect = TimingEffectKind.Jump, EffectValue = 500 }
+        ]
+    };
+    doc.Vivid = VividChartData.CreateDefault(doc);
+    doc.Notes.Add(new ChartNote { Lane = 0, Beat = BeatPosition.FromDouble(4), VividType = 0 });
+    var off = EditorScrollPreviewMap.Create(doc, enabled: false);
+    Assert(!off.HasEffects, "preview disabled has no effects");
+    Assert(Math.Abs(off.PositionAtBeat(4) - 4.0) < 1e-9, "disabled preview stays linear");
+    var nativeOn = EditorScrollPreviewMap.Create(doc, enabled: true);
+    Assert(nativeOn.HasEffects, "native Scroll/Jump detected");
+    // beats 0..2 at speed 1 = 2; beats 2..4 at speed 0.5 = 1; jump at beat 2 = 0.5*500*120/60000 = 0.5
+    var nativePos = nativeOn.PositionAtBeat(4);
+    Assert(Math.Abs(nativePos - 3.5) < 1e-6, $"native scroll+jump position at beat 4 should be 3.5, got {nativePos}");
+    var inverse = nativeOn.Invert(nativePos, 4.0);
+    Assert(Math.Abs(inverse - 4.0) < 1e-3, $"inverse mapping returns beat 4, got {inverse}");
+
+    // 4KSP VSM scrollspeed/velocity is layered on top of the native coordinate.
+    doc.Vivid.VsmRaw = "!proxies: 0\n!obj: obj_base_gimmick\n0,0,linear,0.5,0.5,velocity,-1\n";
+    var vsmOn = EditorScrollPreviewMap.Create(doc, enabled: true);
+    Assert(vsmOn.HasEffects, "VSM scroll effects detected for 4KSP");
+    var vsmPos = vsmOn.PositionAtBeat(4);
+    Assert(Math.Abs(vsmPos - (nativePos * 0.5)) < 1e-3, $"VSM velocity 0.5 halves the scroll coordinate, got {vsmPos}");
+    var vsmInverse = vsmOn.Invert(vsmPos, 4.0);
+    Assert(Math.Abs(vsmInverse - 4.0) < 1e-2, $"VSM inverse mapping returns beat 4, got {vsmInverse}");
+
+    // Non-scroll VSM mods do not create fake scroll effects.
+    doc.Timing = [new TimingEvent { Beat = BeatPosition.Zero, Bpm = 120 }];
+    doc.Vivid.VsmRaw = "!proxies: 0\n!obj: obj_base_gimmick\n0,0,linear,0.5,0.5,notealp,-1\n";
+    var noScrollVsm = EditorScrollPreviewMap.Create(doc, enabled: true);
+    Assert(!noScrollVsm.HasEffects, "VSM notealp alone does not change scroll coordinates");
+
+    // HS changes the note's own flow (track flow * noteHS); it does not change track/grid scroll.
+    doc.Timing =
+    [
+        new TimingEvent { Beat = BeatPosition.Zero, Bpm = 120 },
+        new TimingEvent { Beat = BeatPosition.FromDouble(2), Effect = TimingEffectKind.HS, EffectValue = 0.5 }
+    ];
+    doc.Vivid.VsmRaw = "";
+    var hsMap = EditorScrollPreviewMap.Create(doc, enabled: true);
+    Assert(hsMap.HasNoteSpeedEffects, "HS timeline is detected");
+    Assert(Math.Abs(hsMap.HsAtBeat(1.5) - 1.0) < 1e-9, "before HS event note speed is 1x");
+    Assert(Math.Abs(hsMap.HsAtBeat(2.5) - 0.5) < 1e-9, "after HS event note speed is 0.5x");
+    Assert(Math.Abs(hsMap.PositionAtBeat(4) - 4.0) < 1e-9, "track flow stays unchanged by HS");
+    Assert(Math.Abs(hsMap.NotePositionAtBeat(4) - 2.0) < 1e-9, "note scroll coordinate = track flow * note HS");
+    Assert(Math.Abs(hsMap.NoteSearchWindowScale - 2.0) < 1e-9, "hit-test window widens for HS=0.5");
+
+    // sign controls bar-line density (beats per bar); showbar=0 hides bar lines.
+    doc.Timing =
+    [
+        new TimingEvent { Beat = BeatPosition.Zero, Bpm = 120 },
+        new TimingEvent { Beat = BeatPosition.Zero, Effect = TimingEffectKind.Sign, EffectValue = 8 },
+        new TimingEvent { Beat = BeatPosition.Zero, Effect = TimingEffectKind.Custom, EffectFieldName = "showbar", EffectValue = 0 },
+        new TimingEvent { Beat = BeatPosition.FromDouble(4), Effect = TimingEffectKind.Custom, EffectFieldName = "showbar", EffectValue = 1 }
+    ];
+    var barMap = EditorScrollPreviewMap.Create(doc, enabled: true);
+    Assert(barMap.HasBarEffects, "sign/showbar effects detected");
+    var barBefore = barMap.BarStateAtBeat(1);
+    Assert(Math.Abs(barBefore.Sign - 8) < 1e-9 && !barBefore.ShowBar, "sign=8 with showbar=0 at start");
+    var barAfter = barMap.BarStateAtBeat(5);
+    Assert(Math.Abs(barAfter.Sign - 8) < 1e-9 && barAfter.ShowBar, "showbar=1 restores bar lines after beat 4");
+
+    // VSM 'beat' (and shader mods) evaluate for the editor even without scroll mods.
+    doc.Vivid.VsmRaw = "!proxies: 0\n!obj: obj_base_gimmick\n0,0,linear,0.5,0.5,beat,-1\n0,0,linear,0,1,gray,-1\n0,0,linear,0,1,wflash,-1\n";
+    var beatMap = EditorScrollPreviewMap.Create(doc, enabled: true);
+    var beatState = beatMap.EvaluateVsmAtBeat(0);
+    Assert(beatState != null, "VSM state evaluated for beat/shader preview");
+    Assert(Math.Abs(beatState!.BeatJitter - 0.5) < 1e-6, $"VSM beat value evaluated, got {beatState.BeatJitter}");
+    Assert(beatState.Gray > 0.5 && beatState.WhiteFlash > 0.5, "VSM shader values (gray/wflash) evaluated");
+});
+
+Test("0.1.29 track masks/tints keep shape, strip range and OOB column through clone/save", () =>
+{
+    var chart = new ChartDocument
+    {
+        IsVivid4Ksp = true,
+        KeyCount = 4,
+        Metadata = new ChartMetadata { Title = "Decal History", Artist = "T", Creator = "C", Bpm = 120 }
+    };
+    chart.Vivid = VividChartData.CreateDefault(chart);
+    chart.Vivid.OutOfBoundsPlacementEnabled = true;
+    chart.Vivid.OutOfBoundsTracks.Add(new VividOobTrack
+    {
+        Side = 1, Position = 2, StartBeat = 0, EndBeat = 16, StartPoint = "1", EndPoint = "17"
+    });
+    var oobColumn = chart.Vivid.OutOfBoundsTracks[0].ColumnFor(chart.KeyCount);
+    chart.Notes.Add(new ChartNote { Lane = 1, Beat = BeatPosition.FromDouble(2), OverflowColumn = oobColumn, VividType = 0 });
+    chart.Notes.Add(new ChartNote
+    {
+        Lane = 2, Beat = BeatPosition.FromDouble(3), EndBeat = BeatPosition.FromDouble(5.5),
+        VividType = 30, VividDirection = 2, VividWidth = 1
+    });
+    chart.Notes.Add(new ChartNote
+    {
+        Lane = 1, Beat = BeatPosition.FromDouble(4), EndBeat = BeatPosition.FromDouble(6),
+        VividType = 31, VividColor = "#33AAFF", OverflowColumn = oobColumn, VividWidth = 1
+    });
+    chart.Normalize();
+    var cloned = chart.Clone();
+    AssertEqual(cloned.Notes.First(n => n.VividType == 0).OverflowColumn, oobColumn, "Clone keeps OOB column");
+    Assert(cloned.Notes.First(n => n.VividType == 30).EndBeat?.Value == 5.5, "Clone keeps mask strip EndBeat");
+    AssertEqual(cloned.Notes.First(n => n.VividType == 30).VividDirection, 2, "Clone keeps mask chamfer shape");
+    AssertEqual(cloned.Notes.First(n => n.VividType == 31).OverflowColumn, oobColumn, "Clone keeps OOB tint column");
+    var parsed = MalodyMcSerializer.Parse(MalodyMcSerializer.Serialize(chart));
+    AssertEqual(parsed.Notes.First(n => n.VividType == 0).OverflowColumn, oobColumn, "MC round-trip keeps OOB column");
+    var mask = parsed.Notes.First(n => n.VividType == 30);
+    Assert(mask.VividDirection == 2 && mask.EndBeat?.Value == 5.5, "MC round-trip keeps dragged mask strip and shape");
+    Assert(parsed.Notes.First(n => n.VividType == 31).VividColor == "#33AAFF", "MC round-trip keeps tint color");
+    // Every shape selector must survive Normalize, not just the square default.
+    for (var shape = 0; shape < 3; shape++)
+        AssertEqual(new VividNoteStyle(1, false, false, false) { Kind = 30, Direction = shape }.Normalized().Direction,
+            shape, $"mask shape {shape} survives VividNoteStyle.Normalize");
+});
+
+Test("0.1.29 favorites keep project-level folder cards instead of flattening collections", () =>
+{
+    var root = Path.Combine(Path.GetTempPath(), "luma-fav-spec-" + Guid.NewGuid().ToString("N"));
+    try
+    {
+        var project = Path.Combine(root, "收藏夹", "4KSP", "Project B");
+        var nested = Path.Combine(project, "_song_x", "0");
+        Directory.CreateDirectory(nested);
+        var entry = new DesktopLibraryChartEntry
+        {
+            ChartPath = Path.Combine(nested, "x.mc"), FolderPath = nested,
+            RelativePath = "收藏夹/4KSP/Project B/_song_x/0/x.mc",
+            Title = "Song B", Format = "Malody"
+        };
+        var folders = DesktopChartLibraryService.GroupByFolder([entry], root);
+        Assert(folders.Any(folder => folder.FolderPath == project), "favorite project stays its own folder card");
+        Assert(folders.All(folder => !folder.FolderPath.Equals(Path.Combine(root, "收藏夹", "4KSP"), StringComparison.OrdinalIgnoreCase)),
+            "favorite collection is not flattened into one aggregate card");
+        var card = folders.Single(folder => folder.FolderPath == project);
+        AssertEqual(card.DisplayTitle, "Song B", "favorite project uses the normal project cover/title view");
+    }
+    finally { try { Directory.Delete(root, true); } catch { } }
+});
+
+Test("0.1.31 decal shapes, quarter width and background-style Key-sound switch", () =>
+{
+    var chart = new ChartDocument
+    {
+        IsVivid4Ksp = true, KeyCount = 4,
+        Metadata = new ChartMetadata { Title = "Decal Mute", Artist = "T", Creator = "C", Bpm = 120 },
+        Timing = [new TimingEvent { Beat = BeatPosition.Zero, Bpm = 120 }]
+    };
+    chart.Vivid = VividChartData.CreateDefault(chart);
+    chart.Vivid.OutOfBoundsPlacementEnabled = true;
+    chart.Vivid.OutOfBoundsTracks.Add(new VividOobTrack
+    {
+        Side = 1, Position = 1, StartBeat = 0, EndBeat = 4, StartPoint = "1", EndPoint = "5"
+    });
+    var oobColumn = chart.Vivid.OutOfBoundsTracks[0].ColumnFor(chart.KeyCount);
+    var decal = new ChartNote
+    {
+        Lane = 1, Beat = BeatPosition.FromDouble(1), EndBeat = BeatPosition.FromDouble(2),
+        VividType = 30, VividDirection = 2, VividWidth = 1,
+        VividSubColumn = 1, VividSubWidth = 2, VividPlaySound = false
+    };
+    var covered = new ChartNote { Lane = 1, Beat = BeatPosition.FromDouble(1.125), VividType = 0, VividWidth = 1 };
+    var outsideLane = new ChartNote { Lane = 2, Beat = BeatPosition.FromDouble(1.125), VividType = 0, VividWidth = 1 };
+    var outsideBeat = new ChartNote { Lane = 1, Beat = BeatPosition.FromDouble(2.5), VividType = 0, VividWidth = 1 };
+    var oobDecal = new ChartNote
+    {
+        Lane = 1, OverflowColumn = oobColumn, Beat = BeatPosition.FromDouble(0), EndBeat = BeatPosition.FromDouble(3),
+        VividType = 31, VividColor = "#33AAFF", VividWidth = 1, VividPlaySound = false
+    };
+    var oobCovered = new ChartNote { Lane = 1, OverflowColumn = oobColumn, Beat = BeatPosition.FromDouble(0.5), VividType = 0, VividWidth = 1 };
+    chart.Notes.AddRange([decal, covered, outsideLane, outsideBeat, oobDecal, oobCovered]);
+    chart.Normalize();
+    var normalizedDecal = chart.Notes.First(n => n.VividType == 30);
+    Assert(normalizedDecal.VividDirection == 2, "bottom-left triangle direction survives Normalize");
+    Assert(normalizedDecal.VividSubColumn == 1 && normalizedDecal.VividSubWidth == 2,
+        "custom quarter-lane start/width survives Normalize");
+    Assert(!normalizedDecal.VividPlaySound,
+        "decal Key-sound off switch survives Normalize (same flag as background decoration)");
+    Assert(new ChartNote { VividType = 30 }.VividPlaySound,
+        "new mask decoration defaults to Key-sound on like a background decoration");
+    // Note: mask/tint Key sound is the decoration's own sound switch. Covering a
+    // playable note does not silently mute that note.
+    var roundTrip = MalodyMcSerializer.Parse(MalodyMcSerializer.Serialize(chart));
+    var roundDecal = roundTrip.Notes.First(n => n.VividType == 30);
+    Assert(!roundDecal.VividPlaySound && roundDecal.VividSubWidth == 2 && roundDecal.VividSubColumn == 1,
+        "mute switch and custom partial width round-trip through MC");
+    for (var shape = 0; shape <= 4; shape++)
+    {
+        foreach (var kind in new[] { 30, 31 })
+        {
+            var normalized = new VividNoteStyle(1, false, false, false)
+            {
+                Kind = kind, Direction = shape, PlaySound = false
+            }.Normalized();
+            AssertEqual(normalized.Direction, shape, $"shape {shape} survives Normalize for kind {kind}");
+            Assert(!normalized.PlaySound, "normalizing a mask/tint keeps its mute switch");
+        }
+    }
+    AssertEqual(new VividNoteStyle(1, false, false, false) { Kind = 30, Direction = 5 }.Normalized().Direction,
+        0, "unsupported shape number falls back to square");
+    // Persisted 16-track note fields survive Normalize even when the global
+    // placement/stretch experiment switches are off (render must stay active).
+    var subChart = new ChartDocument
+    {
+        IsVivid4Ksp = true, KeyCount = 4,
+        Metadata = new ChartMetadata { Title = "SubCol Off", Artist = "T", Creator = "C", Bpm = 120 }
+    };
+    subChart.Vivid = VividChartData.CreateDefault(subChart);
+    subChart.Vivid.SubColumnPlacementEnabled = false;
+    subChart.Vivid.SubColumnStretchEnabled = false;
+    subChart.Notes.Add(new ChartNote
+    {
+        Lane = 1, Beat = BeatPosition.FromDouble(1), VividType = 0, VividWidth = 1,
+        VividSubColumn = 2, VividSubWidth = 3
+    });
+    subChart.Normalize();
+    var keptSubColumnNote = subChart.Notes.Single();
+    Assert(keptSubColumnNote.VividSubColumn == 2 && keptSubColumnNote.VividSubWidth == 3,
+        "16-track note keeps its sub-column/width when 16-track placement is switched off");
+    // Playtest judgement list must not treat decorations as invisible playable taps.
+    var playtest = new PlaytestSession(chart, 0, autoPlay: true);
+    Assert(playtest.Notes.All(note => note.Note.VividType is not (30 or 31)),
+        "PlaytestSession excludes mask/tint decorations from playable notes");
+});
+
+Test("0.1.34 mirror flips triangles, tint shape, quarter geometry and flick; glyph round-trips", () =>
+{
+    var chart = new ChartDocument
+    {
+        IsVivid4Ksp = true, KeyCount = 4,
+        Metadata = new ChartMetadata { Title = "Mirror Test", Artist = "T", Creator = "C", Bpm = 120 }
+    };
+    chart.Vivid = VividChartData.CreateDefault(chart);
+    chart.Timing = [new TimingEvent { Beat = BeatPosition.Zero, Bpm = 120 }];
+    var mask = new ChartNote { Lane = 0, Beat = BeatPosition.FromDouble(1), VividType = 30, VividWidth = 1, VividDirection = 1, VividSubColumn = 1, VividSubWidth = 2 };
+    var tint = new ChartNote { Lane = 2, Beat = BeatPosition.FromDouble(1), VividType = 31, VividWidth = 1, VividDirection = 4, VividColor = "#33AAFF" };
+    var quarter = new ChartNote { Lane = 1, Beat = BeatPosition.FromDouble(1), VividType = 0, VividWidth = 1, VividSubColumn = 2, VividSubWidth = 3 };
+    var flick = new ChartNote { Lane = 1, Beat = BeatPosition.FromDouble(1), VividType = 13, VividWidth = 1, VividDirection = 0 };
+    var glyph = new ChartNote { Lane = 1, Beat = BeatPosition.FromDouble(2), VividType = 10, VividWidth = 1, VividGlyph = "A", VividGlyphScale = 1.5, VividGlyphStraight = true, BgStartX = 0.25, BgStartWidth = 0.2 };
+    chart.Notes.AddRange([mask, tint, quarter, flick, glyph]);
+    chart.Normalize();
+    var session = new EditorSession();
+    session.ReplaceDocument(chart, markDirty: false);
+    AssertEqual(NoteMirrorEditingService.MirrorSelection(session, session.Document.Notes.Select(note => note.Id)), 5,
+        "all mirrorable notes changed");
+    var mirroredMask = session.Document.Notes.Single(n => n.Id == mask.Id);
+    var mirroredTint = session.Document.Notes.Single(n => n.Id == tint.Id);
+    var mirroredQuarter = session.Document.Notes.Single(n => n.Id == quarter.Id);
+    var mirroredFlick = session.Document.Notes.Single(n => n.Id == flick.Id);
+    var mirroredGlyph = session.Document.Notes.Single(n => n.Id == glyph.Id);
+    AssertEqual(mirroredMask.VividDirection, 3, "top-left triangle mirrors to top-right");
+    Assert(mirroredMask.Lane == 3 && mirroredMask.VividSubColumn == 1 && mirroredMask.VividSubWidth == 2,
+        "mask mirrored in quarter-slot grid (start 1 + width 2 -> 13 = lane 3 sub 1)");
+    AssertEqual(mirroredTint.VividDirection, 2, "bottom-right tint triangle mirrors to bottom-left");
+    AssertEqual(mirroredTint.Lane, 1, "tint whole-lane mirrored");
+    Assert(mirroredQuarter.Lane == 1 && mirroredQuarter.VividSubColumn == 3 && mirroredQuarter.VividSubWidth == 3,
+        "quarter note start 2 + width 3 mirrors to sub 3 with same width");
+    AssertEqual(mirroredFlick.VividDirection, 1, "left flick mirrors to right");
+    Assert(mirroredGlyph.VividGlyph == "A" && Math.Abs(mirroredGlyph.VividGlyphScale - 1.5) < 1e-9 && Math.Abs(mirroredGlyph.BgStartX - 0.75) < 1e-9,
+        "glyph decoration keeps glyph/scale and mirrors its center");
+    var roundTrip = MalodyMcSerializer.Parse(MalodyMcSerializer.Serialize(chart));
+    var parsedGlyph = roundTrip.Notes.First(n => n.VividType == 10);
+    Assert(parsedGlyph.VividGlyph == "A" && Math.Abs(parsedGlyph.VividGlyphScale - 1.5) < 1e-9 && parsedGlyph.VividGlyphStraight,
+        "glyph text, scale and straight style round-trip through MC");
+});
+
+Test("0.1.35 arbitrary-placement decals keep free center/width through Normalize, mirror and MC", () =>
+{
+    var chart = new ChartDocument
+    {
+        IsVivid4Ksp = true, KeyCount = 4,
+        Metadata = new ChartMetadata { Title = "Free Deco", Artist = "T", Creator = "C", Bpm = 120 }
+    };
+    chart.Vivid = VividChartData.CreateDefault(chart);
+    chart.Timing = [new TimingEvent { Beat = BeatPosition.Zero, Bpm = 120 }];
+    var freeMask = new ChartNote
+    {
+        Lane = 0, Beat = BeatPosition.Zero, EndBeat = BeatPosition.FromDouble(0.25),
+        VividType = 30, VividWidth = 1, VividDirection = 1,
+        BgFreeBounds = true, BgStartX = -0.2, BgEndX = -0.2,
+        BgStartWidth = 0.125, BgEndWidth = 0.125
+    };
+    chart.Notes.Add(freeMask);
+    chart.Normalize();
+    var normalized = chart.Notes.Single();
+    Assert(normalized.BgFreeBounds && Math.Abs(normalized.BgStartX + 0.2) < 1e-9 &&
+           Math.Abs(normalized.BgStartWidth - 0.125) < 1e-9,
+        "free mask keeps center/width outside the official track");
+    var session = new EditorSession();
+    session.ReplaceDocument(chart, markDirty: false);
+    AssertEqual(NoteMirrorEditingService.MirrorSelection(session, [normalized.Id]), 1, "free mask mirrors");
+    var mirrored = session.Document.Notes.Single();
+    Assert(mirrored.BgFreeBounds && Math.Abs(mirrored.BgStartX - 1.2) < 1e-9 && mirrored.VividDirection == 3,
+        "free mask center mirrors to 1.2 and its triangle direction flips");
+    var roundTrip = MalodyMcSerializer.Parse(MalodyMcSerializer.Serialize(session.Document));
+    var parsed = roundTrip.Notes.Single();
+    Assert(parsed.BgFreeBounds && Math.Abs(parsed.BgStartX - 1.2) < 1e-9 &&
+           Math.Abs(parsed.BgStartWidth - 0.125) < 1e-9,
+        "free mask center/width round-trips through MC");
+});
+
+Test("0.1.37 quick decoration opacity/glyph stretch/Chinese glyph/free geometry persist", () =>
+{
+    var chart = new ChartDocument
+    {
+        IsVivid4Ksp = true, KeyCount = 4,
+        Metadata = new ChartMetadata { Title = "Quick Metrics", Artist = "T", Creator = "C", Bpm = 120 }
+    };
+    chart.Vivid = VividChartData.CreateDefault(chart);
+    chart.Timing = [new TimingEvent { Beat = BeatPosition.Zero, Bpm = 120 }];
+    var tint = new ChartNote
+    {
+        Lane = 1, Beat = BeatPosition.FromDouble(0.5), EndBeat = BeatPosition.FromDouble(1.25),
+        VividType = 31, VividWidth = 1, VividDirection = 2, VividColor = "#FF5C68", VividOpacity = 30,
+        BgFreeBounds = true, BgStartX = 0.25, BgStartWidth = 0.5, BgEndWidth = 0.5
+    };
+    var glyph = new ChartNote
+    {
+        Lane = 1, Beat = BeatPosition.FromDouble(1), VividType = 10, VividWidth = 1,
+        VividGlyph = "汉", VividGlyphScale = 2.0, VividGlyphScaleX = 1.5, VividGlyphStraight = true,
+        VividGlyphFontFamily = "Microsoft YaHei UI", VividGlyphRenderMode = 2, VividAngle = 30,
+        VividColor = "#67E08A", VividOpacity = 30, BgFreeBounds = true,
+        BgStartX = 0.25, BgStartWidth = 0.5, BgEndX = 0.25, BgEndWidth = 0.5
+    };
+    chart.Notes.AddRange([tint, glyph]);
+    chart.Normalize();
+    var styleTint = VividNoteStyle.FromNote(chart.Notes.Single(n => n.VividType == 31));
+    AssertEqual(styleTint.Opacity, 30, "tint opacity is not reset to 50");
+    AssertEqual(styleTint.Color, "#FF5C68", "tint quick color survives");
+    var backgroundStyle = new VividNoteStyle(1, false, false, false)
+    { Kind = 10, Opacity = 37 }.Normalized();
+    AssertEqual(backgroundStyle.Opacity, 37, "background arbitrary opacity is kept (not snapped to presets)");
+    var roundTrip = MalodyMcSerializer.Parse(MalodyMcSerializer.Serialize(chart));
+    var parsedTint = roundTrip.Notes.Single(n => n.VividType == 31);
+    Assert(parsedTint.VividOpacity == 30 && Math.Abs(parsedTint.BgStartWidth - 0.5) < 1e-9 &&
+           Math.Abs(parsedTint.BgStartX - 0.25) < 1e-9, "tint opacity/free geometry round-trip");
+    var parsedGlyph = roundTrip.Notes.Single(n => n.VividType == 10);
+    Assert(parsedGlyph.VividGlyph == "汉" && Math.Abs(parsedGlyph.VividGlyphScale - 2.0) < 1e-9 &&
+           Math.Abs(parsedGlyph.VividGlyphScaleX - 1.5) < 1e-9 && parsedGlyph.VividGlyphStraight &&
+           parsedGlyph.VividOpacity == 30 && parsedGlyph.VividGlyphFontFamily == "Microsoft YaHei UI" &&
+           parsedGlyph.VividGlyphRenderMode == 2 && Math.Abs(parsedGlyph.VividAngle - 30) < 1e-9,
+        "Chinese glyph, height/width scale, font family, color mode, rotation and straight flag round-trip");
+    var clone = parsedGlyph.Clone();
+    Assert(clone.VividGlyph == "汉" && Math.Abs(clone.VividGlyphScaleX - 1.5) < 1e-9 && clone.VividGlyphStraight &&
+           clone.VividGlyphFontFamily == "Microsoft YaHei UI", "glyph metrics and font family clone");
+    var glyphMask = new ChartNote
+    {
+        Lane = 0, Beat = BeatPosition.FromDouble(2), EndBeat = BeatPosition.FromDouble(2.5),
+        VividType = 30, VividWidth = 1, VividGlyph = "A", VividGlyphFontFamily = "Segoe UI",
+        BgFreeBounds = true, BgStartX = 0.25, BgStartWidth = 0.5, BgEndWidth = 0.5
+    };
+    var maskChart = new ChartDocument
+    {
+        IsVivid4Ksp = true, KeyCount = 4,
+        Metadata = new ChartMetadata { Title = "Mask Glyph", Artist = "T", Creator = "C", Bpm = 120 }
+    };
+    maskChart.Vivid = VividChartData.CreateDefault(maskChart);
+    maskChart.Timing = [new TimingEvent { Beat = BeatPosition.Zero, Bpm = 120 }];
+    maskChart.Notes.Add(glyphMask);
+    maskChart.Normalize();
+    var parsedMask = MalodyMcSerializer.Parse(MalodyMcSerializer.Serialize(maskChart)).Notes.Single();
+    Assert(parsedMask.VividGlyph == "A" && parsedMask.VividGlyphFontFamily == "Segoe UI" &&
+           parsedMask.BgFreeBounds && Math.Abs(parsedMask.BgStartWidth - 0.5) < 1e-9,
+        "glyph-shaped mask keeps glyph/font/free bounds through Normalize and MC");
+    foreach (var sample in new[] { "한", "Я", "ཀ", "ㄅ", "★", "😀" })
+    {
+        var multilingual = new ChartDocument
+        {
+            IsVivid4Ksp = true, KeyCount = 4,
+            Metadata = new ChartMetadata { Title = "Script Glyph", Artist = "T", Creator = "C", Bpm = 120 }
+        };
+        multilingual.Vivid = VividChartData.CreateDefault(multilingual);
+        multilingual.Timing = [new TimingEvent { Beat = BeatPosition.Zero, Bpm = 120 }];
+        multilingual.Notes.Add(new ChartNote
+        {
+            Beat = BeatPosition.Zero, VividType = 10, VividWidth = 1, VividGlyph = sample,
+            VividGlyphFontFamily = "fonts:ImportedTEST#Fallback", BgFreeBounds = true,
+            BgStartX = 0.25, BgStartWidth = 0.25, BgEndX = 0.25, BgEndWidth = 0.25
+        });
+        multilingual.Normalize();
+        var saved = MalodyMcSerializer.Parse(MalodyMcSerializer.Serialize(multilingual)).Notes.Single();
+        Assert(saved.VividGlyph == sample && saved.VividGlyphFontFamily == "fonts:ImportedTEST#Fallback",
+            $"multilingual glyph and custom-font URI round-trip: {sample}");
+    }
+});
+
+Test("0.1.41 multimedia decorations keep embedded image, duration, opacity, tint and free bounds", () =>
+{
+    var chart = new ChartDocument
+    {
+        IsVivid4Ksp = true, KeyCount = 4,
+        Metadata = new ChartMetadata { Title = "Media Decoration", Artist = "T", Creator = "C", Bpm = 120 }
+    };
+    chart.Vivid = VividChartData.CreateDefault(chart);
+    chart.Timing = [new TimingEvent { Beat = BeatPosition.Zero, Bpm = 120 }];
+    chart.Notes.Add(new ChartNote
+    {
+        Lane = 1, Beat = BeatPosition.FromDouble(0.5), EndBeat = BeatPosition.FromDouble(1.25),
+        VividType = 40, VividWidth = 1, VividMediaData = "QUJDREVGRw==", VividMediaName = "pic.png",
+        VividMediaTint = true, VividMediaTintStrength = 50, VividOpacity = 70, VividColor = "#4C8DFF",
+        BgFreeBounds = true, BgStartX = 0.6875, BgStartWidth = 0.125, BgEndX = 0.6875, BgEndWidth = 0.125
+    });
+    chart.Normalize();
+    var normalized = chart.Notes.Single();
+    Assert(normalized.EndBeat.HasValue && Math.Abs(normalized.EndBeat.Value.Value - 1.25) < 1e-9,
+        "media decoration keeps its duration/EndBeat");
+    Assert(!normalized.VividBackground, "media decoration uses the tint-note layer rather than background decoration type");
+    var roundTrip = MalodyMcSerializer.Parse(MalodyMcSerializer.Serialize(chart)).Notes.Single();
+    Assert(roundTrip.VividType == 40 && roundTrip.VividMediaData == "QUJDREVGRw==" &&
+           roundTrip.VividMediaName == "pic.png" && roundTrip.VividMediaTint &&
+           roundTrip.VividMediaTintStrength == 50 && roundTrip.VividOpacity == 70 &&
+           roundTrip.BgFreeBounds && Math.Abs(roundTrip.BgStartWidth - 0.125) < 1e-9,
+        "media data/name/tint/opacity/free bounds round-trip");
+    var clone = roundTrip.Clone();
+    Assert(clone.VividMediaData == "QUJDREVGRw==" && clone.VividMediaName == "pic.png" &&
+           clone.VividMediaTint && clone.VividMediaTintStrength == 50,
+        "media decoration fields clone");
+});
+
+Test("0.1.42 OOB tracks keep 10 standard positions, quarter slot and width through JSON", () =>
+{
+    var data = new VividChartData { OutOfBoundsPlacementEnabled = true };
+    data.OutOfBoundsTracks.Add(new VividOobTrack
+    {
+        Side = -1, Position = 10, SubColumn = 3, WidthQuarters = 1,
+        StartBeat = 0, EndBeat = 4, StartPoint = "0", EndPoint = "4"
+    });
+    data.OutOfBoundsTracks.Add(new VividOobTrack
+    {
+        Side = 1, Position = 10, SubColumn = 0, WidthQuarters = 4,
+        StartBeat = 2, EndBeat = 6, StartPoint = "2", EndPoint = "6"
+    });
+    var parsed = VividChartData.FromJson(data.ToJson());
+    Assert(parsed.OutOfBoundsTracks.Count == 2, "OOB track count round-trip");
+    var left = parsed.OutOfBoundsTracks.Single(track => track.Side < 0);
+    Assert(left.Position == 10 && left.SubColumn == 3 && left.WidthQuarters == 1 &&
+           left.ColumnFor(4) == -10, "left OOB position 10 quarter slot/width round-trip");
+    var right = parsed.OutOfBoundsTracks.Single(track => track.Side > 0);
+    Assert(right.Position == 10 && right.SubColumn == 0 && right.WidthQuarters == 4 &&
+           right.ColumnFor(4) == 13, "right OOB position 10 quarter slot/width round-trip");
+    Assert(VividChartData.MaxOverflowColumnsPerSide == 10 &&
+           VividChartData.MaxOobQuarterTracksPerSide == 40 &&
+           4 * 4 + 40 + 40 == 96, "OOB capacity limits expose 40 quarter tracks per side (96 total with 16 official)");
+});
+
+Test("0.1.44 4KSP time units parse direct beats (234,1/2 == 234.5)", () =>
+{
+    Assert(VividBeatPoint.TryParse("234,1/2", out var mixed, out var mixedCanonical), "234,1/2 parses");
+    Assert(VividBeatPoint.TryParse("234.5", out var decimalBeat, out var decimalCanonical), "234.5 parses");
+    Assert(Math.Abs(mixed - 234.5) < 1e-9 && Math.Abs(decimalBeat - 234.5) < 1e-9,
+        "mixed and decimal forms mean the same direct beat (no +1 line shift)");
+    Assert(VividBeatPoint.TryParse("0", out var zero, out _) && Math.Abs(zero) < 1e-9, "beat 0 parses");
+    Assert(VividBeatPoint.TryParse("235，1/4", out var fullWidth, out _) &&
+           Math.Abs(fullWidth - 235.25) < 1e-9, "full-width comma fraction parses");
+    AssertEqual(VividBeatPoint.Format(234.5), "234.5", "beat formatting uses direct decimal beats");
+    var track = new VividOobTrack { StartBeat = 234.5, EndBeat = 235.25 };
+    track.EnsureMeasurePoints();
+    AssertEqual(track.StartPoint, "234.5", "OOB start beat text");
+    AssertEqual(track.EndPoint, "235.25", "OOB end beat text");
 });
 
 Console.WriteLine();

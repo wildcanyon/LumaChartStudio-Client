@@ -63,6 +63,7 @@ public sealed class MainWindowViewModel
     }
 
     private IReadOnlyList<DesktopLibraryFolderEntry> libraryFolderIndex = [];
+    public string LibraryScope { get; private set; } = "unclassified";
 
     public ObservableCollection<DesktopLibraryChartEntry> LibraryEntries => libraryEntries;
     public ObservableCollection<DesktopLibraryFolderView> LibraryFolders => libraryFolders;
@@ -185,16 +186,10 @@ public sealed class MainWindowViewModel
                     entries,
                     workspaceRoot),
                 cancellationToken);
-            var visibleFolders = await Task.Run(
-                () => DesktopChartLibraryService.FilterAndSort(
-                    indexedFolders,
-                    LibrarySearchQuery,
-                    LibrarySort),
-                cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             libraryEntries.ReplaceAll(entries);
             libraryFolderIndex = indexedFolders;
-            libraryFolders.ReplaceAll(visibleFolders);
+            ApplyLibraryFilterAndSort();
             Status = entries.Count == 0
                 ? "曲库为空，可新建谱面、打开谱面或选择工作目录"
                 : AvaloniaLocalizationCatalog.Format("曲库已载入 {0:N0} 个文件夹 · {1:N0} 张谱面", libraryFolderIndex.Count, entries.Count);
@@ -744,12 +739,81 @@ public sealed class MainWindowViewModel
         RaiseStateChanged();
     }
 
+    public void SetLibraryScope(string scope)
+    {
+        scope = scope is "favorites" or "all" ? scope : "unclassified";
+        if (string.Equals(LibraryScope, scope, StringComparison.Ordinal)) return;
+        LibraryScope = scope;
+        ApplyLibraryFilterAndSort();
+        RaiseStateChanged();
+    }
+
     private void ApplyLibraryFilterAndSort()
     {
+        var root = Path.GetFullPath(workspace.ResolvedWorkspaceRoot);
+        var favoritesRoot = Path.Combine(root, "收藏夹");
+        IEnumerable<DesktopLibraryFolderEntry> scoped = libraryFolderIndex;
+        if (LibraryScope != "all")
+        {
+            scoped = libraryFolderIndex.Where(folder =>
+            {
+                var path = Path.GetFullPath(folder.FolderPath);
+                var inFavorites = path.StartsWith(favoritesRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ||
+                                  string.Equals(path, favoritesRoot, StringComparison.OrdinalIgnoreCase);
+                var isLegacyFavorite = folder.Charts.Count > 0 &&
+                    path.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) &&
+                    Path.GetDirectoryName(path)?.Equals(root, StringComparison.OrdinalIgnoreCase) == true &&
+                    folder.FolderPath != root &&
+                    (string.Equals(Path.GetFileName(path), "4KSP", StringComparison.OrdinalIgnoreCase) ||
+                     File.Exists(Path.Combine(path, ".lumachart-collection")));
+                return LibraryScope == "favorites" ? inFavorites : !inFavorites && !isLegacyFavorite;
+            });
+        }
         var folders = DesktopChartLibraryService.FilterAndSort(
-            libraryFolderIndex,
+            scoped,
             LibrarySearchQuery,
-            LibrarySort);
+            LibrarySort).ToList();
+        if (LibraryScope == "unclassified" && libraryFolderIndex.Count > 0 &&
+            (LibrarySearchQuery.Length == 0 || "收藏夹".Contains(LibrarySearchQuery, StringComparison.OrdinalIgnoreCase)))
+        {
+            // A single big "收藏夹" menu card lives outside the normal project
+            // list. Opening it switches to the favorites page, where favorite
+            // projects use the same picture cards as the regular library.
+            var favoriteProjects = libraryFolderIndex.Where(folder =>
+            {
+                var path = Path.GetFullPath(folder.FolderPath);
+                return path.StartsWith(favoritesRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) &&
+                       folder.Charts.Count > 0;
+            }).ToList();
+            var favoriteCharts = favoriteProjects.SelectMany(project => project.Charts).ToList();
+            var favoriteAdded = favoriteProjects.Count > 0
+                ? favoriteProjects.Max(project => project.AddedTime)
+                : DateTime.Now;
+            var favoriteModified = favoriteProjects.Count > 0
+                ? favoriteProjects.Max(project => project.ModifiedTime)
+                : DateTime.Now;
+            var shortcut = new DesktopLibraryFolderEntry
+            {
+                FolderPath = favoritesRoot,
+                RelativeFolderPath = "收藏夹",
+                Charts = [],
+                DisplayTitle = "收藏夹",
+                DisplayArtist = "已收藏的谱面工程",
+                CoverPath = favoriteProjects.FirstOrDefault(project => !string.IsNullOrWhiteSpace(project.CoverPath))?.CoverPath ?? string.Empty,
+                AddedTime = favoriteAdded,
+                ModifiedTime = favoriteModified,
+                SongCount = favoriteProjects.Count,
+                Formats = "收藏夹",
+                SearchText = "收藏夹 favorites",
+                FolderSearchText = "收藏夹 favorites",
+                IsFavoritesShortcut = true,
+                DetailsOverride = favoriteProjects.Count == 0
+                    ? "还没有收藏的工程 · 点击打开"
+                    : $"{favoriteProjects.Count} 个收藏工程  ·  {favoriteCharts.Count} 张谱面",
+                FormatBadgeOverride = "收藏夹"
+            };
+            folders.Insert(0, new DesktopLibraryFolderView(shortcut, []));
+        }
         libraryFolders.ReplaceAll(folders);
     }
 

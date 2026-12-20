@@ -133,11 +133,13 @@ public static class WindowsProEditorCommand
         var serial = session.ChangeSerial;
         session.Mutate(document =>
         {
+            var moveKeyCount = Math.Max(1, document.KeyCount);
+            var freeXShift = columnDelta / (double)moveKeyCount;
             foreach (var note in document.Notes.Where(note => ids.Contains(note.Id)))
             {
                 var destinationColumn = checked(
                     ProEditorWorkspaceGeometry.GetColumn(note) + columnDelta);
-                ProEditorWorkspaceGeometry.ApplyColumn(note, destinationColumn, document.KeyCount);
+                ApplyWorkspaceColumn(note, destinationColumn, document);
                 note.Beat = BasicChartEditingService.ApplyRelativeMove(note.Beat, beatMove);
                 if (note.EndBeat.HasValue)
                     note.EndBeat = BasicChartEditingService.ApplyRelativeMove(note.EndBeat.Value, beatMove);
@@ -148,14 +150,30 @@ public static class WindowsProEditorCommand
                         if (!double.IsFinite(node.Beat)) continue;
                         node.Beat = BasicChartEditingService.ApplyRelativeMove(
                             BeatPosition.FromDouble(node.Beat), beatMove).Value;
-                        if (columnDelta != 0 && !note.BgFreeBounds)
+                        if (columnDelta != 0)
                         {
-                            node.X += columnDelta / 4.0;
-                            node.X = Math.Clamp(node.X, node.Width / 2, 1 - node.Width / 2);
+                            if (note.BgFreeBounds)
+                            {
+                                // Free background/multimedia decorations are positioned
+                                // by normalized BgStartX/BgEndX, not by their lane column.
+                                // Earlier code skipped this branch for BgFreeBounds,
+                                // which made Select-tool horizontal dragging a no-op.
+                                node.X += freeXShift;
+                            }
+                            else
+                            {
+                                node.X += columnDelta / 4.0;
+                                node.X = Math.Clamp(node.X, node.Width / 2, 1 - node.Width / 2);
+                            }
                         }
                     }
                     note.BgStartX = bgNodes.OrderBy(n => n.Beat).First().X;
                     note.BgEndX = bgNodes.OrderBy(n => n.Beat).Last().X;
+                }
+                else if (columnDelta != 0 && note.BgFreeBounds)
+                {
+                    if (double.IsFinite(note.BgStartX)) note.BgStartX += freeXShift;
+                    if (double.IsFinite(note.BgEndX)) note.BgEndX += freeXShift;
                 }
                 if (note.IsRmNote)
                 {
@@ -211,7 +229,9 @@ public static class WindowsProEditorCommand
             {
                 // Long tool / drag: keep palette style for hold-like kinds;
                 // single/flick/bumper brushes dragged with Long become a hold.
-                if (style.Kind is not (2 or 10 or 11))
+                // Track masks/tints also keep their kind so a dragged strip
+                // stays an overlay instead of becoming a playable hold.
+                if (style.Kind is not (2 or 10 or 11 or 30 or 31))
                     style = new VividNoteStyle(1, false, false, true);
             }
             else if (style.Kind is 2 or 10 or 11)
@@ -221,23 +241,45 @@ public static class WindowsProEditorCommand
                     new RelativeBeatMove(1, Math.Clamp(session.SnapDivision, 1, 1920)));
             }
             if (workspaceColumn >= 0 && workspaceColumn < session.Document.KeyCount)
-                workspaceColumn = Math.Clamp(workspaceColumn, 0, 4 - style.Width);
+                workspaceColumn = Math.Clamp(workspaceColumn, 0, Math.Max(0, session.Document.KeyCount - style.Width));
             vividResolved = style;
         }
         if (start.CompareTo(BeatPosition.Zero) < 0) return null;
         if (end.HasValue && end.Value.CompareTo(start) <= 0)
             throw new ArgumentException("LN End Beat 必须晚于 Beat。", nameof(endBeat));
-        var duplicateAtPlacement = session.Document.IsVivid4Ksp && vividResolved is { } vividPlace
-            ? session.Document.Notes.Any(note =>
-                !note.IsDraft && !note.VividBackground &&
-                ProEditorWorkspaceGeometry.GetColumn(note) == workspaceColumn &&
-                note.Beat == start &&
-                Nullable.Equals(note.EndBeat, end) &&
-                Math.Clamp(note.VividWidth <= 0 ? 1 : note.VividWidth, 1, 4) == vividPlace.Width &&
-                vividPlace.Kind != 10)
-            : session.Document.Notes.Any(note =>
+        bool duplicateAtPlacement;
+        if (session.Document.IsVivid4Ksp && vividResolved is { } vividPlace)
+        {
+            if (vividPlace.Kind is 30 or 31)
+            {
+                // Track masks/tints are overlays: they may sit on top of playable
+                // notes. Only an identical decal (same kind, cell, range and
+                // shape) is treated as a duplicate.
+                duplicateAtPlacement = session.Document.Notes.Any(note =>
+                    !note.IsDraft && note.VividType == vividPlace.Kind &&
+                    ProEditorWorkspaceGeometry.GetColumn(note) == workspaceColumn &&
+                    note.Beat == start &&
+                    Nullable.Equals(note.EndBeat, end) &&
+                    note.VividDirection == vividPlace.Direction);
+            }
+            else
+            {
+                duplicateAtPlacement = session.Document.Notes.Any(note =>
+                    !note.IsDraft && !note.VividBackground &&
+                    note.VividType is not (30 or 31) &&
+                    ProEditorWorkspaceGeometry.GetColumn(note) == workspaceColumn &&
+                    note.Beat == start &&
+                    Nullable.Equals(note.EndBeat, end) &&
+                    Math.Clamp(note.VividWidth <= 0 ? 1 : note.VividWidth, 1, 4) == vividPlace.Width &&
+                    vividPlace.Kind != 10);
+            }
+        }
+        else
+        {
+            duplicateAtPlacement = session.Document.Notes.Any(note =>
                 ProEditorWorkspaceGeometry.GetColumn(note) == workspaceColumn &&
                 Math.Abs(note.Beat.Value - start.Value) <= BeatEpsilon);
+        }
         if (duplicateAtPlacement)
             return null;
         if (!session.AllowOwnerProtectedEdits &&
@@ -254,7 +296,7 @@ public static class WindowsProEditorCommand
                 EndBeat = end,
                 Group = group
             };
-            ProEditorWorkspaceGeometry.ApplyColumn(note, workspaceColumn, document.KeyCount);
+            ApplyWorkspaceColumn(note, workspaceColumn, document);
             if (document.IsRmFree && requestedRmKind.HasValue)
             {
                 var keyCount = document.KeyCount;
@@ -316,6 +358,34 @@ public static class WindowsProEditorCommand
         session.Selection.Clear();
         session.Selection.Add(id);
         return id;
+    }
+
+    private static void ApplyWorkspaceColumn(ChartNote note, int column, ChartDocument document)
+    {
+        var keyCount = Math.Max(1, document.KeyCount);
+        if (ProEditorWorkspaceGeometry.IsOfficialColumn(column, keyCount))
+        {
+            note.OverflowColumn = 0;
+            note.IsDraft = false;
+            note.DraftColumn = 0;
+            note.Lane = column;
+            return;
+        }
+        if (document.IsVivid4Ksp &&
+            column >= -VividChartData.MaxOverflowColumnsPerSide &&
+            column <= keyCount + VividChartData.MaxOverflowColumnsPerSide - 1)
+        {
+            // Real OOB notes must use the persistent OverflowColumn, not the
+            // editor-only DraftColumn. Persist every workspace OOB column even
+            // when the defining segment was later edited/moved, otherwise a
+            // save/reopen silently drops the note back onto the main track.
+            note.OverflowColumn = column;
+            note.IsDraft = false;
+            note.DraftColumn = 0;
+            note.Lane = ((column % keyCount) + keyCount) % keyCount;
+            return;
+        }
+        ProEditorWorkspaceGeometry.ApplyColumn(note, column, keyCount);
     }
 
     private static BeatPosition ResolveBeat(

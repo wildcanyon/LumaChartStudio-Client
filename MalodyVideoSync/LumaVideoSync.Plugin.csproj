@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <AssemblyName>LumaVideoSync.Plugin</AssemblyName>
+    <RootNamespace>LumaVideoSync</RootNamespace>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+    <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <NoWarn>CS8632</NoWarn>
+    <Version>0.1.25</Version>
+    <AssemblyVersion>0.1.25.0</AssemblyVersion>
+    <FileVersion>0.1.25.0</FileVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="BepInEx.Core"><HintPath>D:\\Steam\\steamapps\\common\\MalodyV\\BepInEx\\core\\BepInEx.Core.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="BepInEx.Unity.IL2CPP"><HintPath>D:\\Steam\\steamapps\\common\\MalodyV\\BepInEx\\core\\BepInEx.Unity.IL2CPP.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Il2CppInterop.Runtime"><HintPath>D:\\Steam\\steamapps\\common\\MalodyV\\BepInEx\\core\\Il2CppInterop.Runtime.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Il2CppInterop.Common"><HintPath>D:\\Steam\\steamapps\\common\\MalodyV\\BepInEx\\core\\Il2CppInterop.Common.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Assembly-CSharp"><HintPath>D:\\Steam\\steamapps\\common\\MalodyV\\BepInEx\\interop\\Assembly-CSharp.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Framework"><HintPath>D:\\Steam\\steamapps\\common\\MalodyV\\BepInEx\\interop\\Framework.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Il2Cppmscorlib"><HintPath>D:\\Steam\\steamapps\\common\\MalodyV\\BepInEx\\interop\\Il2Cppmscorlib.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Il2CppSystem"><HintPath>D:\\Steam\\steamapps\\common\\MalodyV\\BepInEx\\interop\\Il2CppSystem.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.CoreModule"><HintPath>D:\\Steam\\steamapps\\common\\MalodyV\\BepInEx\\interop\\UnityEngine.CoreModule.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.VideoModule"><HintPath>D:\\Steam\\steamapps\\common\\MalodyV\\BepInEx\\interop\\UnityEngine.VideoModule.dll</HintPath><Private>false</Private></Reference>
+  </ItemGroup>
+</Project>
