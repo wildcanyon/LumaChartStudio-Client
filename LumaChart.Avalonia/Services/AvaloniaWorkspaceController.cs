@@ -416,6 +416,41 @@ public sealed class AvaloniaWorkspaceController
     }
 
     /// <summary>
+    /// Personal Luma Key → MorpheusStudio export: writes a native MorpheusStudio
+    /// song folder (audio, cover, Normal/Hard CSV) into CustomMusicCollection.
+    /// RM and 4KSP/Flavor4K documents are rejected by the service. Gated by the
+    /// personal SID/machine/ECDSA license before any work runs.
+    /// </summary>
+    public async Task<MorpheusExportResult> ExportMorpheusSongAsync(
+        Guid tabId,
+        string libraryRoot,
+        CancellationToken cancellationToken = default)
+    {
+        MorpheusPersonalExportGate.EnsureAuthorized();
+        ArgumentException.ThrowIfNullOrWhiteSpace(libraryRoot);
+        libraryRoot = Path.GetFullPath(libraryRoot);
+        await tabIoGate.WaitAsync(cancellationToken);
+        try
+        {
+            var tab = workspace.Tabs.FirstOrDefault(candidate => candidate.Id == tabId)
+                      ?? throw new KeyNotFoundException("The requested desktop chart tab is not open.");
+            var sourcePath = Path.GetFullPath(tab.SourcePath);
+            var committedDocument = tab.Session.CaptureCommittedDocument();
+            return await MorpheusExportService.ExportAsync(
+                    new MorpheusExportRequest(
+                        committedDocument,
+                        libraryRoot,
+                        sourcePath),
+                    cancellationToken)
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            tabIoGate.Release();
+        }
+    }
+
+    /// <summary>
     /// Exports the tab's last committed state as an osu!mania FullPackage 1.0x
     /// OSZ without saving or retargeting the open desktop document.
     /// </summary>

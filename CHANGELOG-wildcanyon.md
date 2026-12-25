@@ -1,6 +1,6 @@
 # 改动清单（wildcanyon 分支）
 
-当前显示版本：**`wildcanyon.0.2.0`**  
+当前显示版本：**`wildcanyon.0.2.3`**  
 By wildcanyon，基于Kusb123的改版制作。
 
 - Kusb123 版仓库：<https://github.com/kusb114514/LumaChartStudio-Client>
@@ -16,6 +16,7 @@ Kusb123 分支自身相对上游的改动见 [`CHANGELOG-kusb.md`](CHANGELOG-kus
 
 | 版本 | 内容 |
 | --- | --- |
+| `wildcanyon.0.2.3`（个人附加） | **Luma Key → MorpheusStudio 原生曲库导出（仅本人）**：新增“导出 Morpheus”按钮，仅接受 Luma Key 模式（拒绝 RM / 4KSP / 风味4K，最多 8 轨）。不再走 MCZ 导入流程，而是直接写入 MorpheusStudio 的 `CustomMusicCollection\luma-xxxxxxxx\`：命名音频 `<标题>[<2/4/6/8>].mp3|wav`、封面 `<副标题>.jpg|png`（缺失时生成占位封面）、`Normal[5].csv` 与 `Hard[8].csv`（同一份原生 CSV，含 `#BPM`、Tap、按压/松开行长条）。源音频为 OGG 等格式时用 tools/ffmpeg 转 MP3。功能仅在本人 Windows SID + 设备指纹 + ECDSA 授权校验通过时显示与执行，授权文件为 `%LocalAppData%\LumaChart Studio\Avalonia\morpheus-personal-export.license`，私钥不进客户端。 |
 | `wildcanyon.0.1` | 首个 wildcanyon 版本（1–20K / RM Free / 4KSP / SV·VSM / wildcanyonSV 等，见下） |
 | `wildcanyon.0.1.1` | 修复保存弹窗（跨线程）、VSM 时间轴侧边标记与跳转、VSM 页内置帮助、bumper 绘制/点击优先于长条；染色 bumper 识别探索 |
 | `wildcanyon.0.1.2` | VSM 起始拍跟随红线；标记右键选择/框选与 Ctrl+C/V 复制粘贴（保留数据与间隔）；修复分类/mod/缓动栏显示不刷新；缓动曲线预览与图例；结构化帮助 + 加速/倒退/缓速说明（参考 MooN 谱面） |
@@ -26,6 +27,9 @@ Kusb123 分支自身相对上游的改动见 [`CHANGELOG-kusb.md`](CHANGELOG-kus
 | `wildcanyon.0.1.7` | 视频对轴 v3：修复卡顿（顺序读帧、限频、防抖、预览缩小）；修复窗口移动（标题 Border 拖动手柄）；**让 MalodyV 播放背景视频**：新增 CustomVideo 模块（usage=99、type=5005，Module.Image.file、fps=100→1×、repeat=1 循环），`chart_playback.asm` 统一生成并写 `meta.mode_ext.skin`；依据 MalodyV `SkinRuntimeVideo.Setup` 反汇编字段映射 |
 | `wildcanyon.0.1.8` | 查明 MalodyV `always_skin=true` 使谱面皮肤跳过并设 false；新增 SDVX 音弧 & 大音符 FX、SDVX 音效目录与预览、working.mc 持久化；测试 40 项 |
 | `wildcanyon.0.1.9` | MalodyV 视频最终修复（info.asm+info.json）；SDVX 横向/无缝/颜色/超界/Key 音/实时音效/方形+不透明度/面板优化；LumaComboBox 全局下拉修复；测试 40 项 |
+| `wildcanyon.0.2.3` | **编辑器背景视频/GIF、Alt+Tab录制范围渲染、4KSP(MAV)与风味4K拆分、颜色工具重构、超界16轨输入、便捷装饰“其他”、脚本效果修复**：编辑器背景支持视频/GIF/WebP/图片循环播放与透明度/亮度/染色/可视化对轴，遮蔽透出当前媒体帧；Alt+Tab 打开时间轴范围选择并在范围内逐帧录制渲染 GIF/MP4/PNG；4KSP=官方兼容MAV子集，其余扩展归入风味4K并支持RM共存与旧谱迁移；颜色工具改为可移动窗口，新增基本颜色/色号盘/自定义色及头/尾/渐变停靠点分段不透明度，移除音符面板颜色选择；16轨输入对超界轨按同一轨道内1/4区间放置；便捷装饰背景/遮蔽/染色适配「其他→音乐波形/锯齿」及密度/幅度；脚本效果改为预设+幅度/时间/曲线/恢复并在编辑页始终生效。 |
+| `wildcanyon.0.2.2` | **颜色工具/渐变、16轨超界轨修复、背景波形/锯齿、媒体移动镜像、脚本Note效果**：快捷工具新增“颜色工具”（查看/复制色号、批量同色/同类、多色渐变与位置/不透明度、应用到选中）；16轨切换时重映射超界轨Note列；背景装饰新增音乐波形/锯齿（密度/中心/前后幅度）；修复多媒体装饰移动与镜像；新增kind50脚本效果Note（区域倒转/单轨静止/扩大视角/音符横向移动/滤镜黑白反色霓虹），受设置“编辑器内实现SV及VSM效果”控制。 | 
+| `wildcanyon.0.2.1` | **超界轨道拍号修正、拖动放置超界轨、遮蔽/染色曲线形状**：OOB 拍号改为与时间轴一致（1 起，`234,1/2`=时间轴第234.5拍），JSON v6 并迁移 v5/旧版；快捷工具栏新增“拖动超界轨”，按面板所选槽位/宽度在超界列拖动创建轨道；遮蔽/染色新增 B/S/SO/SI/SOSO/SISI/SISO/SOSI 曲线条带形状，曲线值存 `VividCurve`。暂不上传 GitHub。 | 
 | `wildcanyon.0.2.0` | **0.2.0 里程碑**：汇总 0.1.28→0.1.47 的 Emoji/整段文字、几何/彩色与旋转、媒体染色层、超界轨道1/4槽位与96轨、视距适配、拍到拍时间单位、SV/FX区间显示开关与横向避让、SV/FX结束拍编辑、4KSP齿轮导出、统一模式转换入口等全部改版；上传 GitHub `wildcanyon/LumaChartStudio-Client`。 | 
 | `wildcanyon.0.1.47` | **SV/FX区间显示开关与横向避让、统一模式转换入口、4KSP导出归入齿轮导出**：快捷工具栏新增 `SV/FX 开/关`（仅4KSP）并同步VSM面板复选框；重叠SV/FX区间与徽标按横向列自动避让；删除标题栏与编辑器工具箱的RM/4KSP转换按钮；在谱面信息底部新增唯一“模式转换”面板（RM↔Key可逆、4KSP单向不可回滚）；4KSP导出合并进原版齿轮「导出」按钮（4KSP时自动导出4KSP MCZ），移除标题栏4KSP导出按钮。 | 
 | `wildcanyon.0.1.46` | **SV区间滚出屏幕仍显示、VSM编辑结束拍、4KSP隐藏RM快捷工具**：SV/FX区间标记按区间与可视范围相交判断，起始徽标滚出屏幕时钉在视口边缘、区间条裁剪到视口内持续显示；`FourKspVsmEditor`（VSM 效果与脚本）的“时长（拍）”也改为“结束拍（拍到拍）”（234,1/2/234.5，内部换算duration），与SV面板一致；快捷工具栏的折线/左滑/右滑默认隐藏，仅当前谱面进入RM Free模式才显示，防4KSP误触转换。 | 
@@ -65,6 +69,115 @@ Kusb123 分支自身相对上游的改动见 [`CHANGELOG-kusb.md`](CHANGELOG-kus
 | `wildcanyon.0.1.12` | **视频对轴预览不再快进**（ffmpeg 试播流加 `-re` 限速，调整偏移时立刻按新目标重开流）；**修复保存/打开谱面时 `info.asm` 被重命名为 `info_2.asm` 导致 MalodyV 仍加载旧 `info.asm`/原视频**（`info.asm`、`info.json`、`luma_aligned_video.mp4` 固定名覆盖并治愈旧后缀，`info.json` 纳入本地化）；**SDVX 音弧改为 RM 折线式点击续画**（单击定起点、逐次点击追加折线、双击/Enter 完成、右键撤回、Esc 取消；单击已有弧从尾续画；保留按下拖动直弧）；未开「任意位置放置」时音弧横向拖动按 8 个半轨槽步进并对齐，不再任意移动；选择工具下不再绘制 SDVX 放置/续画鬼影；测试 44 项 |
 | `wildcanyon.0.1.11` | **MalodyV 视频对齐真正落地**：导出（单谱 / 倍速包 / 完整包）时自动烘焙 `luma_aligned_video.mp4` 并把 `info.asm`+`info.json` 写入谱面目录，谱面 meta 自动指向 info.asm / 对齐视频，`info.json` 纳入引用复制（修复上版导出不带 info.json、不重新对齐、MalodyV 仍从 0ms 播放）；**视频对轴窗口**：不再按 DPI 放大超出屏幕（960×700，内容滚动；预览 210 高、两列控件、底部按钮固定），换用 **ffmpeg 预览引擎**（暂停按需单帧 `-ss` 快跳；试播低帧率 480×270 rawvideo 流，单进程顺序读帧），移除慢的 MediaFoundation 逐帧解码；**SDVX**：放置只允许「单键」工具+音弧/大音符画笔（Select 工具用于选中/移动弧）；无缝模式学习 RM 折线「续画」：点击已有音弧续画，逐次点击添加无缝连接段（同拍横向/更晚拍纵向），点击其它音弧起点直接接入，双击/Enter 完成、右键撤回、Esc 取消；新弧头/尾在无缝开启时可自动吸附并连接已有弧尾/弧头；连续弧仍合并圆角单束；**修复放置后特别淡**（此前对开放路径用填充+细白描边，现改为彩色粗描边发光/主体/白芯）；选中工具拖动弧：左右整体移 X，上下整体移拍并按拍网格 Snapping；超界音弧在轨道外右键/擦除也能命中删除（lane==NoColumn 时仍走弧距离命中）；音弧/续画悬停 ghost 预览在暂停时也能显示（PointerEntered/Press 更新悬停点）；**音效强度** 50/100/150/200% 可选（`luma_sdvx_strength`，按音符保存并实时作用于增益/滤波深度/Freeze/Stutter）；测试 42 项 |
 | `wildcanyon.0.1.10` | **视频对轴**：偏移通过 ffmpeg 烘焙到 `luma_aligned_video.mp4`（trim/pad，info.asm 引用它）使 MalodyV 与谱面真正对齐；新增可拖动“视频轴+拍网格”对轴条；视频解码缓冲复用/单次拷贝/预览缩至 480/限频，播放更顺。**SDVX**：横拖保持同一拍（按按下 Y 判定）、空白区任意工具直接放置、点击空白取消选中、重复同色覆盖检查；无缝连接仅从音弧终点开始并**原地延长该弧**；连续无缝弧合并为一条圆角连接光束（端点仅外侧）；音弧整体左右/上下拖动（带 ghost 预览）、右键任意处/超界弧可选中删除（实际指针 X 命中）；全音符播放预览/悬停预览修复；实时音效扩展：新增 13 卡顿 Stutter（循环当前片段）、14 骤停 Freeze（淡出静音）、15 激光随位置扫描；8/9/12/15 随音弧进度连续变化，Slam 仅起点 280ms；镜像音弧反射 X、粘贴按 X/颜色/横向弧去重不误删；Key 音大音符/音弧在自动试听与编辑器按各自开关生效（音弧只起点发声）。**界面**：默认不透明度 50%、方角、隐藏大音符宽度等已在上版基础上继续；全部下拉框仍由 LumaComboBox 修复。测试 41 项 |
+
+## wildcanyon.0.2.3 功能 / 修复
+
+- **编辑器背景视频 / GIF（循环）**：新增 `EditorBackgroundDialog`（`Metadata.EditorBackground`），支持选择视频（MP4/WEBM/MOV/M4V/OGV）、GIF/WebP/静态图片并复制到谱面目录；`EditorBackgroundPlayer` 使用 Media Foundation 解码视频、`VividMediaCache` 解码 GIF 帧，默认循环播放；支持不透明度 0–100%、亮度 0–200%、染色颜色与百分比、循环/自动播放开关；`VideoAlignmentStrip` 可拖动媒体条设置偏移（ms，写入 `meta._luma_video_offset`）；`TimelineSurface.DrawChartBackground` 统一绘制媒体帧与静态图后备，遮蔽 Note 与字形遮蔽的镂空都会透出当前媒体帧。字段：`EditorBackgroundMediaFile/Opacity/Brightness/Tint/TintPercent/Loop/Playing`，序列化为 `meta._luma_editor_bg_*`。
+- **Alt+Tab 录制范围与渲染**：Windows 低层键盘钩子 `WindowsAltTabRecordingHook` 仅在 LumaChart 为前台窗口时接管 Alt+Tab，并保留窗口 KeyDown 回退；顶栏新增 `Editor.RecordRange`「录制范围」按钮。`TimelineSurface` 进入范围选择后可在时间轴拖出起止拍（覆盖层显示起止拍与拍数），Enter 确认、Esc 取消；`RecordingRangeDialog` 选择 GIF/MP4/PNG 序列、FPS 与输出尺寸，`MainWindow.BeginRecordingRangeRenderAsync` 按范围逐帧渲染时间轴并通过 `tools/ffmpeg.exe` 编码 GIF/MP4（缺失时回退 PNG 序列）。
+- **4KSP(MAV) 与 风味4K 拆分**：`VividChartVariant`（`mav` / `flavor4k`），持久化为 `_luma_vivid.mode`。4KSP 模式仅保留官方兼容音符与 4 键，颜色工具/背景编辑仍可用，但音符面板隐藏背景/遮蔽/染色/脚本/SDVX/超界/16轨等扩展；其余全部整合为「风味4K」，支持 `IsRmFree` 与 RM 工具共存（RM 序列化同时保留 luma_vivid 字段与 `_luma_vivid` 载荷）。旧 `_luma_vivid` 无 mode 的谱面按扩展开关/扩展 Note 自动迁移为风味4K，纯官方内容留在 4KSP。`VividChartSerializer.ExportMcz` 拒绝风味4K/RM谱面直接按 MAV 导出。
+- **颜色工具重构**：`ColorToolDialog` 改为非模态可移动窗口（自绘标题栏拖动、置顶），新增基本颜色 16 色、色号盘 64 色、颜色环、自定义颜色（会话内色板）；不透明度改为整体/头部/尾部 + 渐变每个色标的独立位置与不透明度（`VividOpacityHead/Tail`、`VividGradientOpacities` 字段及序列化）；`VividGradientBrush` 按渐变停靠点/头尾分段生成带透明度的画笔。4KSP 音符编辑面板（主调色板、便捷装饰、SDVX 区）的颜色按钮/色号框/色环不再显示，保留指向颜色工具的提示。
+- **超界轨道 16 轨输入**：开启 16 轨放置或 1–20K 宽轨时，同一超界轨道保持一个 `OverflowColumn`，按点击位置在该轨道内部解析 1/4 子区间与宽度（`VividSubColumn/VividSubWidth`，限制在轨道段范围内），不再整条或复制成四份；主轨与超界轨共用同一套 1/4 槽位语义。
+- **便捷装饰「其他」分类**：便捷装饰的类型仍为背景装饰/遮蔽/染色/多媒体，背景、遮蔽、染色三类均适配新增的「其他」分类，表格填入「音乐波形」「锯齿」；选其他形状时 `VividCurve` 存 7/8，`BuildVividDecalGeometries` 为遮蔽/染色生成波形/锯齿条带，背景沿用 `DrawVividBackgroundWaveShape`；新增波形密度（1–64）与起始/结束幅度（0–200%）快捷输入，修改时实时刷新鬼影并同步到选中装饰；`VividNoteStyle.Normalized` 与 MC 序列化保留 kind30/31 的曲线与波形参数。
+- **脚本效果编辑简化 / 修复**：调色板脚本面板改为下拉预设（区域倒转/单轨静止/扩大视角/音符横向移动/滤镜黑白/反色/霓虹）+ 幅度/时间/曲线/恢复秒输入 + 一键应用，不再要求手写长脚本；`ActiveScriptEffect` 不再依赖「编辑器内实现 SV 及 VSM 效果」开关，优先使用选中脚本 Note → 播放头下脚本 Note → 可视区最近脚本 Note，放下即在编辑页生效；选中脚本 Note 改参数会实时更新；`恢复=N 秒` 按 TimingMap 自动结束效果；「单轨静止」通过轨内裁剪与反向滚动变换实际冻结目标轨道；同时修复 `VividNoteStyle.FromNote` 缺少 `50 => 50` 映射导致 `ChartDocument.Normalize` 把脚本 Note 还原为普通单键的根本问题。
+### 0.2.3 修复补充（用户实测反馈）
+- **闪退修复**：`EditorBackgroundDialog` 与 `RecordingRangeDialog` 使用 `ShowDialog<T>` 时改为 `Close(Result)`（此前 `Close(true)` 返回 Boolean，泛型结果强制转换抛 `InvalidCastException`，插入背景视频后关闭对话框即闪退）；`ColorToolDialog.RebuildStopsPanel` 重建渐变表前先解除复用的色块/色号/位置/不透明度控件的旧父级，修复增删渐变色标时 `Border/TextBox already has a visual parent` 闪退。
+- **编辑页背景对轴（可隐藏）**：新增 `EditorBackgroundAlignOverlay`（`Editor.BackgroundAlign.Overlay`）加入 `timelineHost`，直接显示拍网格/媒体条/当前谱面与媒体时间；拖动媒体条实时改偏移，松手提交一次可撤销编辑；提供“对齐红线（媒体 0 点对齐当前红线）”“归零”“±100ms”和数值输入；右上角「隐藏」收起为「背景对轴」小按钮，随时恢复。原对话框对轴保留。
+- **Alt+Tab 截屏式录制区域**：`TimelineSurface` 的录制范围改为矩形框选（任意位置、可包含轨道左右/上下周边），覆盖层四向压暗、虚线边框与实时尺寸/拍范围提示；`RecordingRegionConfirmed` 传出矩形与默认起止拍；`RecordingRangeDialog` 可修改起止拍、GIF/MP4/PNG、FPS 与输出尺寸；`BeginRecordingRangeRenderAsync` 先按输出比例离屏渲染整张时间轴，再裁剪所选矩形输出，帧序列只包含框选画面。
+- **超界轨道 16 轨竖向分度**：`DrawOobGhostLane` 在开启 16 轨放置或 1–20K 时，为超界轨道段内每个标准 1/4 边界绘制竖向分度线（与主轨同色系；仅在该段内部，宽度不足 2 格时不额外细分）。
+- **音乐波形 / 锯齿放置修复**：`VividNoteStyle.Normalized` 保留 kind10 的 `VividCurve` 7/8（此前 kind10 被清零，Normalize 后变回小方块）；便捷装饰遮蔽/染色落点补齐 `VividCurve/BgWaveDensity/BgAmpBefore/BgAmpAfter`；`BuildVividDecalGeometries` 接收并使用密度与前后幅度，不再固定 4 个周期；便捷装饰「其他」新增独立「长度(拍)」「宽度(轨)」输入（默认 2 拍 / 1 轨），不点通用「应用字号」也直接生效；密度/幅度修改实时刷新鬼影并随新 Note 保存。
+- **脚本效果重做**：以脚本 Note 的 `[Beat, EndBeat]` 作为效果时空范围；`时间`=缓入秒数（横向移动时为一个完整摆动周期），`恢复`=到达终点后的平滑恢复秒数，`曲线`真正用于缓动；`扩大视角` 围绕轨道中心与判定线缩放、`区域倒转` 按包络平滑 0→180° 翻转、`音符横向移动` 按秒/周期相位移动、`单轨静止` 按包络在目标轨内反向滚动冻结；`滤镜:黑白/反色/霓虹` 改为真正的 Skia 颜色矩阵像素滤镜（先离屏绘制场景再按包络叠回，不再只是纯色蒙层）。脚本 Note 点击默认时长由 1 分度改为 4 拍，旧版 <0.5 拍的脚本 Note 在 Normalize 时自动升到 4 拍；HUD 徽标显示 当前秒/总秒、强度%、幅度、时间、恢复、曲线。
+- **隐藏超界轨道提示文字**：`VividChartData.HideOobLabels`（`_luma_vivid.hideOobLabels`，随谱面保存）与调色板「超界」页 `VividNotePicker.Oob.HideLabels` 复选框；开启后 `DrawOobGhostLane` 不绘制每条轨道上方的「超界 -1 / 超界 5」文字，轨道框、分度线与放置不受影响。
+- **验证补充**：RmFree.Specs **70 passed / 0 failed**（新增 kind10/30/31 波形曲线与参数往返、HideOobLabels 持久化等断言）；隔离 UIA 冒烟确认「颜色工具」增删渐变色标不再闪退、`EditorBackground.Apply` 正常关闭且进程存活。
+
+### 0.2.3 修复补充（第四轮）
+- **颜色工具渐变重做**：色标位置由 0..1 改为「占比%」，增加/删除色标、修改某个色标占比时其余色标自动按比例重算，总和始终 100%；渐变文本由占比累加生成累计位置（0..1）。新增色标不再只给白色：优先用当前色号，若与末色相同则与互补色混合得到明显不同的颜色。所有复用控件重建前解除旧父级。新增 `ColorTool.NoOutline`「取消轮廓线（默认开）」，应用时写入 `ChartNote.VividNoOutline`（`luma_no_outline`）；普通/长条/bumper/地雷等 Note 外描边与选中描边不再绘制。
+- **编辑器背景视频时钟修复**：`EditorBackgroundPlayer` 改为完全跟随谱面播放头（CurrentBeat → TimingMap 毫秒）+ 偏移取帧，移除独立墙钟与 `CurrentFrame` 内推进时钟；暂停时视频/GIF 冻结在当前帧，恢复播放与谱面同一时钟，修复暂停仍播放与越播越快。`SetEditorBackgroundMedia` 接收缓存的 TimingMap。
+- **Alt+Tab 截屏区域录制增强**：矩形框选后可继续在时间轴单击两次取红线位置作为起始/结束拍（第一次起点、第二次终点、第三次重新取起点），标注覆盖层实时显示；`RecordingRangeDialog` 改为 MP4/GIF/PNG 三个明确格式按钮（不再依赖固定的下拉栏），支持起止拍输入、快捷填入默认区域范围、起点/终点=当前红线、终点=起点+4拍；输出尺寸固定为截屏区域像素（偶数化）。渲染写入改为 BGRA `WriteableBitmap.CopyPixels` + ffmpeg rawvideo stdin 管道，省去逐帧 PNG 编解码与临时文件，录制捕获用静默 `SetCaptureBeatSilent` 避免 UI 事件开销。
+- **录制音频 + Key 音**：新增 `Media/RecordingAudioMixer.cs`，按范围离线合成 Key 音 WAV 并混入 MP4（歌曲原音频按 `-ss/-t` 截取 + Key 音 amix）；遵守 Key 音策略：全局 Enable/Volume/Global+Chart 偏移、PlayLongNoteEndSound、隐藏组、`VividPlaySound=false` 的 Note 静音、RM 滑条头/尾开关、Note 音量。PNG 序列输出同目录 `audio_mix.wav`；GIF 无音轨并标注。默认格式 MP4（含音频）。
+- **删除脚本 Note → Timing「风味4K」SV 标签页**：调色板不再提供脚本 Note，旧 kind50 在 `ChartDocument.Normalize` 中自动迁移为 `VividChartData.FlavorScripts` 并移出 Note 列表（旧 <0.5 拍脚本按 4 拍迁移）；`VividFlavorScript`/`VividScriptCodec` 新模型持久化到 `_luma_vivid.flavorScripts`（id/startPoint/endPoint/type/amp/time/curve/restore/lane/hidden）。`Flavor4KSvPanel` 仅在 `IsVividFlavor4K` 时显示为 Timing 的「风味4K」子标签（`Inspector.Timing.SubTab.Flavor4K`），含类型/拍到拍起止/幅度/时间/曲线/恢复/目标轨、起点=红线/终点=红线/终点=起点+4拍、新建/应用/删除/隐藏显示、脚本列表；新增「单轨变速」脚本类型。`ActiveScriptEffect` 只读取启用的风味4K脚本与未隐藏条目，并仅在「编辑器内实现 SV 及 VSM 效果」开启时预览。
+- **脚本解析与性能修复**：`VividScriptCodec.Parse` 改为同时按 `|` 与 `;` 分割，修复旧脚本只读到类型、时间/曲线/恢复丢失的问题；TimingMap 按 ChangeSerial 缓存，不再每帧重建；滤镜改为离屏渲染 → `Bitmap.CopyPixels` 到 WriteableBitmap → 原地颜色矩阵处理，不再逐帧 PNG/Skia 编解码；单轨变速通过轨内裁剪 + 绕判定线缩放实现，单轨静止保留并同样受隐藏/预览开关约束。
+- **新显示设置**：`Vivid.HideVerticalGuides`（`VividNotePicker.HideVerticalGuides`）隐藏主轨/超界轨 1/4 竖直分度线；`Vivid.ShowNotesAboveMask`（默认 true，`VividNotePicker.NotesAboveMask`）控制其他 Note 显示在遮蔽/染色 Note 上方，关闭后装饰层重绘到 Note 上方；两者随谱面保存。
+- **验证补充**：RmFree.Specs **70 passed / 0 failed**（新增风味4K脚本迁移/往返/隐藏/单轨变速、HideVerticalGuides/ShowNotesAboveMask、VividNoOutline 测试）；隔离 UIA 冒烟验证颜色工具增删色标、背景 Apply 关闭、风味4K Timing 标签页新建脚本与隐藏脚本均无崩溃。ffmpeg rawvideo+双音轨混音命令已单独验证成功。
+
+### 0.2.3 修复补充（第五轮）
+- **颜色/透明度/轮廓线**：修复渐变色标占比在修改/归一后文本框仍显示 0 且总和不为 100 的问题（任意修改/增删都调用 `RebuildGradientTextFromEditors` 刷新百分比与累计位置）；`VividGradientBrush` 对重复/非法停靠点做严格递增兜底（`#A@1,#B@1` 不再生成空/透明渐变）；长条/长条bumper 绘制现在把 `VividOpacity` 应用到面身（210×透明度）与头/尾（255×透明度），并支持渐变；`VividNoOutline` 只取消常规外描边（长条面身/头、普通/宽键/bumper/地雷/flick），选中与校验轮廓线始终保留。
+- **染色 Note 宽度与曲线方向**：新增 `ChartNote.DecalWidthStartQuarters/EndQuarters`（`luma_decal_w0/w1`，1/4 轨单位，1..16），染色前/后宽度围绕同一轨道中心绘制（梯形/波形/曲线均可变宽）；主轨放置染色时写入前/后宽度，调色板「遮蔽/染色选项」新增前宽/后宽下拉（`VividNotePicker.Decal.FrontWidth/BackWidth`），修改时同时应用到选中的染色 Note 与下一次放置；选中染色 Note 或染色快捷鬼影预览时，`Ctrl+Q+滚轮` 调前宽、`Ctrl+W+滚轮` 调后宽（1/4 轨/档）。曲线形状（1..8）放置时根据鼠标在落点中心的左侧/右侧写入 `VividDirection=1/0` 镜像，不再永远向左偏；快捷鬼影预览同样跟随。
+- **Alt+Tab 截屏区域可见/可确认**：`DrawRecordingRangeOverlay` 在脚本滤镜激活的二次合成路径也会重绘；覆盖层新增顶部可见按钮「确认录制 (Enter)」「取消 (Esc)」，`OnPointerPressed` 优先命中按钮，拖动松手后可直接点击确认，不再“无反应”；滤镜渲染包装层重绘录制 HUD。
+- **Timing 标签溢出**：Timing 子标签条由固定列 Grid 改为 `WrapPanel`，`Timing 表 / SV 变速 / 4KSPSV / wildcanyonSV / 风味4K` 在检查器宽度内自动换行，不再超出屏幕。
+- **显示设置移至 设置→编辑器设置**：新增 `Settings.HideOobLabels`、`Settings.HideVerticalGuides`、`Settings.NotesAboveMask` 三个复选框（位于「编辑器设置 → 吸附与视图」分组，随当前 4KSP/风味4K 谱面保存并同步回调色板「超界」页）。
+- **验证补充**：RmFree.Specs **71 passed / 0 failed**（新增染色前后宽度 + 曲线方向往返）；颜色工具/背景 Apply/风味4K Timing 脚本 UIA 冒烟继续通过；Android arm64 0 警告 0 错误。
+
+### 0.2.3 修复补充（第六轮）
+- **长条外观恢复**：`VividNoOutline`「取消轮廓线」默认改为关（`ColorTool.NoOutline` 默认 false，刷新选中 Note 时同步其真实值）；普通长条恢复实色头/正常边框，不再使用渐变头；`ChartNote.VividOpacityExplicit`（`luma_opacity_explicit`）区分默认 50 与用户显式设置的透明度：未在颜色工具改过透明度的长条/普通 Note 仍按不透明显示（保留既有 50 默认外观），只有显式编辑过（或非 50）才应用真实 alpha，避免“没动透明度也变透明”；ColorTool 只有在透明度输入框被实际修改、已有显式标记或数值非 50 时才写显式 marker。
+- **染色 Note 重做**：修复 `BuildVividDecalGeometries` 的顶/底语义（t=0 为终点拍端、t=1 为起点拍端），前后宽度现在正确落在起点/终点；染色形状改为满宽（halfBand=0.5×宽度）并叠加较小曲线偏移，曲线/波形/锯齿不再显示成半宽细条；曲线方向按鼠标在落点中心左右写入 `VividDirection=1/0` 并镜像（鬼影同样），不再永远向左；快捷鬼影使用前/后宽度与满宽填充。原有 `DecalWidthStartQuarters/EndQuarters`、Ctrl+Q/W+滚轮、调色板前宽/后宽下拉与选中/放置同步保持。
+- **Alt+Tab 截屏区域**：新增常驻可见按钮「截屏录制 (Alt+Tab)」（`Editor.RecordRangeOverlay`，timeline 左上角）；低层键盘钩子改用 `GetAncestor(GA_ROOT)` 比较前台根窗口并在初始 HWND 为空时延迟重试；录制覆盖层确认/取消按钮下移到 y=46，避开中央时间徽标；`DrawRecordingRangeOverlay` 在脚本滤镜二次合成路径也绘制。已用 UIA 端到端验证：点击按钮/真实 Alt+Tab → 拖动框选显示范围 → 点击「确认录制」→ 打开 MP4/GIF/PNG 对话框 → 取消，全流程正常。
+- **编辑器显示设置全局化**：三个设置改为全局持久化（`%LocalAppData%/LumaChart Studio/Avalonia/editor-display-settings.json`，字段 hideOobLabels/hideVerticalGuides/showNotesAboveMask），启动加载并应用到时间轴/色板/设置复选框，对所有谱面立即生效，不再依赖当前谱面是否为 4KSP 或是否可编辑；设置页与色板双向同步。
+- **新增脚本**：`VividFlavorScript.PresetTypes` 新增「整体发光」「自定义颜色滤镜」，并新增脚本 `Color`（JSON `color`）与面板输入框 `Inspector.Flavor4K.Color`。整体发光：按幅度/包络叠加彩色发光蒙层与中心亮区；自定义颜色滤镜：加入离屏像素滤镜管线，按 `Color` 与幅度生成乘算+提亮矩阵。两者受现有隐藏/起止拍/时间恢复/仅风味4K+SV/VSM预览开关约束。
+- **验证**：RmFree.Specs **72 passed / 0 failed**（新增显式透明度标志 + 新脚本颜色/类型往返）；UIA 冒烟颜色工具/背景、风味4K Timing 脚本、截屏按钮/Alt+Tab 全流程、设置三项切换与全局文件写入均通过；Android arm64 0 警告 0 错误。
+
+### 0.2.3 修复补充（第七轮）
+- **渐变解析/顺序**：修复 `ParseGradientIntoEditors` 份额反推使用 `positions[i+1]` 导致整条色带错位（色标 1 跑到后、色标 2 跑到前）的问题：占比改为 `(本段累计位置 - 上一段累计位置)`；旧格式重复位置（如 `#A@1,#B@1`）或从 0 开始的标准停靠点自动按等分累计位置回退（两色标 0.5/1），并回写规范渐变文本。`ColorTool` 新增 `gradientActive` 纯色/渐变模式：点选纯色或输入颜色会清空旧渐变与头尾段不透明度；应用时只有渐变模式才写 `VividGradient`，纯色会清掉渐变与停靠点、重置显式透明度与头尾段（避免“先改渐变再选纯色仍透明”）；头/尾透明度框各自记录 edited 状态。`VividGradientBrush` 新增 `reverse`：长条/染色等沿时间方向的渐变反转上下位置，色标 1（起点/前端）在下、色标 2（终点/后端）在上；有渐变的长条 alphaScale 用显式整体不透明度，不再额外乘 210，因此色标不透明度 100 时正常不透明。
+- **染色预览/曲线**：快捷/主轨染色预览不再把 `VividGlyph` 拷入 Note（原先鬼影走字形分支，看起来是小方块）；鬼影曲线/波形使用满宽填充（`fillWidth=kind31`），前/后宽度按终点/起点端正确绑定；方向改为跟随鼠标横向移动方向（左移=镜像）而非固定侧；`DrawQuickDecorationPreview` 与 `DrawVividPlacementPreview` 均使用 `fillWidth`。
+- **整体发光着色器**：`整体发光` 改为 SkiaSharp `SKRuntimeEffect` 的 SkSL 运行时着色器（离屏 0.4× 场景 → 5×5 采样阈值提取亮部并叠加彩色辉光，按幅度/包络/颜色控制），不再使用简单半透明矩形；着色器不可用时回退轻量蒙层。SkSL 已独立运行验证可编译、可 ToShader。
+- **隐藏轨道分隔线**：`hideVerticalGuides` 改为隐藏主轨各轨道之间的竖直分隔线（外边框保留），不再用于隐藏 1/4 子轨分度线；设置页/色板文字与提示同步改为「隐藏轨道与轨道之间的竖直分隔线」。
+- **验证**：RmFree.Specs **72 passed / 0 failed**；UIA 冒烟颜色工具/背景、风味4K 脚本、整体发光着色器渲染（截图无 fatal）、隐藏分隔线设置截图（内部竖线消失）通过；Android arm64 0 警告 0 错误。
+
+### 0.2.3 修复补充（第八轮）
+- **背景装饰复制粘贴**：确认 `MixedSelectionEditingService.CreatePastedNote` 会随粘贴头偏移全部 `BgNodes` 并回写起止拍/首尾节点；`Deduplicate` 对背景装饰使用唯一 Id 永不去重，保证多节点形状完整粘贴。
+- **背景装饰多选与直接编辑**：修复背景手柄分支忽略修饰键的问题：`Shift+点击` 切换、`Ctrl+点击` 追加到当前多选；普通点击背景本体不再只“显示控制点”，直接进入选择/拖动；通用 `Ctrl+点击` 未选中 Note 也会追加到选择（不再塌缩成单选）。
+- **取消装饰自定义**：移除快捷工具栏「装饰自定义」按钮（`TimelineTool.VividBackgroundEdit` 不再暴露入口），保留「节点创建」；背景装饰改由选择工具直接操作。
+- **背景节点拖动/起终点/宽度/镜像**：背景每个节点手柄都可拖动（`BeginVividBackgroundEndDrag(note, nodeIndex, point)`），首/尾节点拖动同时修改起点/落点拍与中心 X，中间节点在相邻节点拍之间移动；拖动时手柄跟随指针。`Alt+滚轮` 对选中的背景装饰按 5% 步进调全部节点宽度（便捷宽度）；背景面板「当前节点→下一节点曲线」从轮流点击按钮改为 `LumaComboBox`（`VividNotePicker.Background.NextCurve`）直接选择；镜像修复为对全部 `BgNodes.X`/`BgStartX`/`BgEndX` 绕轨道中心翻转后直接返回（不再被通用轨道逻辑二次改道）。
+- **实验性「取消定轨」**：`VividChartData.LaneDetachEnabled`（`laneDetach`）与色板实验复选框 `VividNotePicker.Experimental.LaneDetach`；开启后主轨放置普通 Note（单键/长条/flick/EX 等）写 `ChartNote.FreeX`（`luma_free_x`，归一化横向中心，-1..2）；绘制时按 FreeX 平移整个 Note 及分组标记；命中测试预扫描 FreeX Note；复制/粘贴与 JSON 往返保留 FreeX；镜像同步翻转 FreeX；背景/遮蔽/染色/多媒体/弧类已有自由 X 的 Note 不写 FreeX。
+- **验证**：RmFree.Specs **73 passed / 0 failed**（新增背景装饰复制粘贴节点随头偏移、镜像翻转节点 X、FreeX 与 laneDetach 往返测试）；桌面 Release 0 错误；Android arm64 0 警告 0 错误；颜色工具/风味4K 脚本 UIA 冒烟继续通过。
+
+### 0.2.3 修复补充（第九轮）
+- **粘贴背景装饰变透明**：`IsOobNoteVisible` 对 `VividBackground` 超界装饰在 OOB 放置开启时不再因原 OOB 轨段范围把它剔除（复制到其他拍位/轨段也能显示）；移除同透明度背景组的离屏 `RenderTargetBitmap` 合成路径，改为按各自 alpha 直接绘制，避免复制后组从 1 变 2 走离屏路径导致整体/粘贴项不可见；新增断言粘贴后背景 `VividOpacity=50` 保留。
+- **背景节点拖动分度**：垂直方向改为按当前 `SnapDivision` 吸附（`BeatAtY → round(beat*snap)/snap`，再钳制在相邻节点之间的分度位置）；横向未开启「取消定轨」时按每轨 1/4 分度 `1/(KeyCount*4)` 吸附，并允许超界（`BackgroundCenterBounds`，越界自动设 `BgFreeBounds=true`）；开启实验性「取消定轨」后横向不吸附、使用原始自由 X（仍钳制在背景中心范围）。
+- **验证**：RmFree.Specs **73 passed / 0 failed**；桌面 Release 0 错误；Android arm64 0 警告 0 错误。
+
+### 0.2.3 修复补充（第十轮）
+- **音乐波形/染色曲线还原**：移除 `BuildVividDecalGeometries` 的满宽填充效果，恢复为平滑波形条带（`amplitude = 0.42×宽度`、`halfBand = 0.11×宽度`）与平滑曲线条带（`halfBand = 0.28×宽度`、`amplitude = 0.16×宽度`），不再出现两侧锯齿尖刺；前后宽度边界仍按起点/终点正确缩放。
+- **右键删除背景装饰**：`OnPointerPressed` 在选择工具下右键命中 `VividBackground` 时删除该背景装饰并清理选中状态/焦点（仍检查只读与编辑权限）；不依赖必须先选中。
+- **遮罩层显示顺序**：复核 `RenderScene` 中 `DrawVividTrackDecals → DrawNotes` 的顺序；`showNotesAboveMask=true` 时遮罩/染色只预绘制在 Note 下方，`false` 时才会在 Note 之后二次绘制。
+- **验证**：RmFree.Specs **73 passed / 0 failed**；桌面 Release 0 错误；Android arm64 0 警告 0 错误。
+
+### 0.2.3 修复补充（第十一轮）
+- **音弧/Arc 重叠校验**：`ChartValidator.ValidateVivid` 将 VividType 20/22 从普通 Note 分组中拆出，按 `(Beat, EndBeat, Type, OverflowColumn, StartX, EndX, SdvxWidthLanes, SdvxCurveType)` 判断「完全重叠」；不同起止 X、不同宽度/曲线或普通交叉、部分重叠均不再报错，只有完全相同几何的音弧才提示完全重叠。
+- **16K 相邻键误报**：Vivid 普通 Note 的完全重叠校验键从 `(Beat, End, Lane, Width)` 改为 `(Beat, End, OverflowColumn, StartSlot, WidthQ)`，其中 `StartSlot = Lane*4 + VividSubColumn`、`WidthQ = VividSubWidth 或 VividWidth*4`；同一轨相邻 1/4 子列的键不再被判为完全重叠。放置时的重复检查 `WindowsProEditorCommand.Place` 同步接收 `vividSubColumn/vividSubWidth`，相邻 16K 键可正常放置；遮挡/染色装饰的重复判断也加入子列/宽度。
+- **超界 Note 重叠校验**：移除 `OverflowColumn == 0` 过滤；普通 Note 的完全重叠键包含 `OverflowColumn`（OOB 使用子列 0..3 与宽度槽位），天键同样包含 `OverflowColumn + BgStartX + SdvxWidthLanes`；超界列上完全重叠的 Note 现在会被 `OverlappingNotes` 报出（部分重叠仍允许）。
+- **验证**：RmFree.Specs **78 passed / 0 failed**（新增：不同 X 音弧部分重叠合法、16K 同轨相邻子列键不误报、OOB 完全重叠被报出、完全相同音弧几何仍报出）；桌面 Release 0 错误；Android arm64 0 警告 0 错误。
+
+### 0.2.3 修复补充（第十二轮）
+- **渐变系统**：普通键/宽键/bumper/flick/地雷/EX 的填充统一改用 `NoteFill`（`VividGradientBrush` 优先，回退纯色）；此前这些分支只画 `SolidColorBrush`，所以颜色工具设置的渐变在普通 Note 上完全不生效。渐变使用 `VividOpacityExplicit` 决定整体 alpha（默认 50 不再影响普通 Note），保留渐变停靠点与头/尾透明度。
+- **SDVX 音弧超界放置**：`BeginSdvxDrag` / `UpdateSdvxDrag` 在指针位于主轨外时自动将样式设为 `SdvxOutOfBounds=true, SdvxFreePlacement=true`；`SnapSdvxX`、`ResolveSdvxHorizontalMove` 与超界槽位范围从 ±1 轨扩大到 -4..5 轨；`ChartDocument.Normalize` 对超界音弧 X 的钳制改用 `BackgroundCenterBounds`（不再仅 -1..2）；超界放置时保留实际 `OverflowColumn`（不再强制 clamp 回主轨）。
+- **长条设置颜色时透明度异常**：颜色工具点选纯色只清除旧渐变，不再清除头/尾段不透明度输入；应用颜色时若用户未编辑本次透明度且数值为 50，则保留 Note 原有 `VividOpacityExplicit`，不再重置已有显式透明度；仅当本次编辑透明度或数值非 50 时置显式标记。`NoteFill` 与长条 `holdOpacity` 统一使用显式标记，默认 50 保持不透明。
+- **验证**：RmFree.Specs **79 passed / 0 failed**（新增 SdvxOutOfBounds 宽 X 归一化与 MC 往返断言）；桌面 Release 0 错误；Android arm64 0 警告 0 错误。
+
+### 0.2.3 修复补充（第十三轮）
+- **联机 Note 降级为原生 Note**：`OnlineChartSyncCodec.ToOnline` 原本只上传 Lane/Beat/EndBeat/Sound/Volume/Group 等原生字段，RM 的 `RmKind/RmX/RmFlickUnits/RmSlidePoints/RmKeysound*`、4KSP/风味4K 的 `VividType/VividWidth/VividSubColumn/VividSubWidth/` 颜色/渐变/透明度/字形/多媒体、`Bg*` 装饰节点、SDVX 标志/特效/宽度/曲线、`OverflowColumn/FreeX/DecalWidth*` 全部丢失，远端重建时退化成普通 Tap/LN。现在把这些字段打包进已有 `UnknownJson` 的保留键 `__lumaOnlineNoteState`（该字段由服务器原样保存），`FromOnline` 解析还原并从 UnknownData 中移除该键，保留用户原有未知 JSON。
+- **联机增量**：仅修改 Luma 扩展字段（如渐变、颜色、背景节点、RM 折线点）现在也会产生 Upsert（此前 ToOnline 看不到这些字段导致无同步）；`ApplyBatch` 更新已存在 Note 时改为整对象替换，避免旧的 `CopyNote` 只复制原生字段再次丢扩展数据。
+- **兼容**：旧服务器/旧客户端没有保留键时行为保持原样；JSON 仍使用既有 UnknownJson 字段，无需服务端改表。
+- **验证**：RmFree.Specs 新增联机往返用例（RM 折线/按键音开关、4KSP 音弧 OOB/特效/曲线、染色前后宽度/透明度/渐变/背景节点、仅渐变修改产生 upsert），**80 passed / 0 failed**；桌面 Release 0 错误；Android arm64 0 警告 0 错误。
+
+- **版本 / 验证**：桌面 `1.3.0.0-wildcanyon.0.2.3`，Android `versionCode 13052 / wildcanyon.0.2.3`；RmFree.Specs 新增迁移/模式/RM共存/颜色分段/背景元数据/装饰曲线/导出限制测试，**70 passed / 0 failed**（含后续修复补充）。
+
+## wildcanyon.0.2.2 功能 / 修复
+
+- **颜色工具**：快捷编辑新增 `Editor.QuickColorTool`，打开 `ColorToolDialog`：显示选中 Note 的色号/渐变/不透明度；`ColorTool.CopyToCreation` 复制颜色到创建工具；`ColorTool.Apply` 按选中或“同类全部”批量修改颜色、多色渐变（`颜色@位置`，支持 #RGB/#RRGGBB/#AARRGGBB）、渐变位置与不透明度；`ColorTool.ClearGradient` 清除渐变；`ColorTool.Refresh` 读取当前选中。
+- **渐变颜色**：`ChartNote.VividGradient` 持久化为 `luma_vivid_gradient`；`VividGradientBrush` 生成多色 LinearGradientBrush，应用于长条/长条bumper、背景装饰、遮蔽/染色、音弧主体与端点等。
+- **16轨超界轨修复**：`OnVividWideKeySettingsRequested` 切换 KeyCount 时按 `VividOobTrack.ColumnFor(old/new)` 重映射已有超界 Note 的 `OverflowColumn/Lane`，避免旧4K右侧超界列（4..13）在16K下落入正式轨道。
+- **背景装饰新形状**：`VividCurve` 7=音乐波形、8=锯齿；新增 `BgWaveDensity/BgAmpBefore/BgAmpAfter` 字段并序列化；调色板 `VividNotePicker.Background.Shape0/7/8` 按钮与密度/前幅度/后幅度滑块；`DrawVividBackgroundWaveShape` 按曲线/密度/中心/前后幅度绘制。
+- **多媒体装饰移动/镜像修复**：kind40 强制 `BgFreeBounds`，移动命令对 kind40 横移 `BgStartX/BgEndX/BgNodes`；镜像服务 `WouldChange/Mirror` 支持 kind40，翻转节点与中心X。
+- **脚本Note效果**：新增 kind50（调色板“脚本效果”），字段 `VividScriptEffect` 持久化为 `luma_script_effect`；提供区域倒转、单轨静止、扩大视角、音符横向移动、滤镜黑白/反色/霓虹预设及自定义参数（幅度/时间/曲线/恢复）。`TimelineSurface` 仅在 `editorScrollEffectsEnabled` 开启时应用变换与滤镜叠加层；关闭设置即恢复线性编辑预览。
+- **其他**：新增 `ColorToolDialog.cs`；新增文件 `VideoPlugin/BepInEx` 与既有BepInEx保持一致。
+- **验证**：桌面 Release 0 警告 0 错误；RmFree.Specs **60 passed / 0 failed**；Android arm64 构建中/已构建；本地部署 0.2.2，未上传 GitHub。
+
+## wildcanyon.0.2.1 功能 / 修复
+
+- **超界轨道设定拍数偏差 1**：`VividBeatPoint` 新增 `TryParseDisplay/FormatDisplay`，OOB 轨道 UI 使用时间轴 1 起拍号（`1`=内部 beat 0，`234,1/2`=内部 beat 233.5）；`VividOobTrack.SetStartBeat/SetEndBeat/EnsureMeasurePoints` 与调色板 OOB 字段全部切换。OOB JSON schema 升到 v6；v5 的 0 起拍文本和 v2–v4 的标尺线文本自动换算迁移。
+- **拖动放置超界轨道**：`TimelineTool.VividOobTrackDrag` + 快捷工具栏按钮 `Editor.QuickTool.VividOobTrackDrag`（仅4KSP显示）。先在 4KSP 超界面板选择槽位/宽度（`OobNewSubColumn/OobNewWidthQuarters` 同步到时间轴），在左右超界列按住拖动设定拍范围，松开创建 `VividOobTrack` 并自动启用超界放置；拖动时显示半透明轨道预览。
+- **遮蔽/染色曲线形状**：调色板新增 `VividNotePicker.MaskCurve.0..8`（无/B/S/SO/SI/SOSO/SISI/SISO/SOSI），曲线值存 `VividCurve`（kind30/31 保留并序列化）；`BuildVividDecalGeometries` 新增曲线条带几何，按 B/S/SO/SI 及两半组合弯折，普通覆盖/预览/超界放置共用。
+- **验证**：桌面 Release 0 警告 0 错误；RmFree.Specs **60 passed / 0 failed**；Android arm64 构建通过；暂不推送 GitHub。
 
 ## wildcanyon.0.2.0 里程碑
 

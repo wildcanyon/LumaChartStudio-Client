@@ -36,6 +36,8 @@ public static class RmFreeEditingService
     {
         ArgumentNullException.ThrowIfNull(document);
         if (document.IsRmFree) return false;
+        if (document.IsVivid4Ksp && !document.IsVividFlavor4K)
+            throw new NotSupportedException("RM 模式仅在 风味4K 中生效：请先把官方 4KSP(MAV) 切换为 风味4K，或先转为普通 Key 谱面。");
         if (document.KeyCount is not (4 or 5 or 6))
             throw new NotSupportedException(
                 $"MalodyV RM Free 仅支持 4K / 5K / 6K；当前谱面是 {document.KeyCount}K，请先在谱面信息里改成 4、5 或 6 键。");

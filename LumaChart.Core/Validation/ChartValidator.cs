@@ -1,5 +1,6 @@
 using LumaChart.Core.Localization;
 using LumaChart.Core.Models;
+using LumaChart.Core.Vivid;
 using LumaChart.RmFree.Core;
 
 namespace LumaChart.Core.Validation;
@@ -86,31 +87,79 @@ public static class ChartValidator
     private static IReadOnlyList<ChartIssue> ValidateVivid(ChartDocument document)
     {
         var issues = new List<ChartIssue>();
+        // Vivid/SDVX arcs (20/22) are beams: they may cross or partially overlap
+        // other notes and each other. Only an identical beam geometry is a
+        // "completely overlapping" duplicate.
         foreach (var group in document.Notes
-                     .Where(note => !note.IsDraft && !note.VividBackground && note.VividType != 23 && note.OverflowColumn == 0)
+                     .Where(note => !note.IsDraft && !note.VividBackground && note.VividType is 20 or 22)
                      .GroupBy(note => (
                          note.Beat,
                          End: note.EndBeat,
-                         note.Lane,
-                         Width: Math.Clamp(note.VividWidth <= 0 ? 1 : note.VividWidth, 1, 4)))
+                         Type: note.VividType ?? 0,
+                         Overflow: note.OverflowColumn,
+                         X0: Math.Round(double.IsFinite(note.BgStartX) ? note.BgStartX : 0, 4),
+                         X1: Math.Round(double.IsFinite(note.BgEndX) ? note.BgEndX : 0, 4),
+                         Width: Math.Round(note.SdvxWidthLanes, 2),
+                         Curve: note.VividType == 22 ? VividNoteStyle.NormalizeArcCurveType(note.SdvxCurveType) : ""))
                      .Where(group => group.Count() > 1)
-                     .OrderBy(group => group.Key.Beat.Value)
-                     .ThenBy(group => group.Key.Lane))
+                     .OrderBy(group => group.Key.Beat.Value))
         {
+            var first = group.First();
             issues.Add(new ChartIssue(
                 ChartIssueKind.OverlappingNotes,
                 group.Key.Beat,
-                group.Key.Lane,
+                first.OverflowColumn != 0 ? first.OverflowColumn : first.Lane,
                 group.Select(note => note.Id).ToArray(),
-                $"第 {group.Key.Lane + 1} 轨（宽 {group.Key.Width}）在 {group.Key.Beat} 存在完全重叠 Note（部分重叠与背景装饰不算）"));
+                $"第 {group.Key.Beat} 存在完全重叠的音弧/Arc（同起止拍、同起止 X、同宽与同曲线才判定；普通交叉与部分重叠不算）"));
         }
+
+        // Ordinary playable notes + masks/tints. The horizontal key uses actual
+        // quarter-lane placement: in 16K mode adjacent keys have different
+        // sub-columns/widths and must not be reported as completely overlapping.
+        // OOB notes are included (same OOB column + beat + slots + width).
+        foreach (var group in document.Notes
+                     .Where(note => !note.IsDraft && !note.VividBackground &&
+                                    note.VividType is not (20 or 22 or 23))
+                     .Select(note => new
+                     {
+                         Note = note,
+                         StartSlot = note.OverflowColumn != 0
+                             ? (note.VividSubColumn is >= 0 and <= 3 ? note.VividSubColumn : 0)
+                             : note.Lane * 4 +
+                               (note.VividSubColumn is >= 0 and <= 3 ? note.VividSubColumn : 0),
+                         WidthQ = note.VividSubWidth > 0
+                             ? Math.Clamp(note.VividSubWidth, 1, 16)
+                             : Math.Clamp(note.VividWidth <= 0 ? 1 : note.VividWidth, 1, 4) * 4
+                     })
+                     .GroupBy(item => (
+                         item.Note.Beat,
+                         End: item.Note.EndBeat,
+                         Overflow: item.Note.OverflowColumn,
+                         item.StartSlot,
+                         item.WidthQ))
+                     .Where(group => group.Count() > 1)
+                     .OrderBy(group => group.Key.Beat.Value))
+        {
+            var first = group.First().Note;
+            var lane = group.Key.Overflow != 0 ? group.Key.Overflow : first.Lane;
+            issues.Add(new ChartIssue(
+                ChartIssueKind.OverlappingNotes,
+                group.Key.Beat,
+                lane,
+                group.Select(item => item.Note.Id).ToArray(),
+                group.Key.Overflow != 0
+                    ? $"超界列 {group.Key.Overflow}（槽位 {group.Key.StartSlot}，宽 {group.Key.WidthQ}/4 轨）在 {group.Key.Beat} 存在完全重叠 Note"
+                    : $"第 {lane + 1} 轨（槽位 {group.Key.StartSlot}，宽 {group.Key.WidthQ}/4 轨）在 {group.Key.Beat} 存在完全重叠 Note（部分重叠与背景装饰不算）"));
+        }
+
         // Sky notes (VividType 23) are free-X notes: they ignore all lane/other-note
         // overlap rules, and only count as overlapping when beat + free X + width
-        // are all identical (completely overlapping).
+        // are all identical (completely overlapping). OOB sky notes are included.
         foreach (var group in document.Notes
-                     .Where(note => !note.IsDraft && note.VividType == 23 && note.OverflowColumn == 0)
+                     .Where(note => !note.IsDraft && note.VividType == 23)
                      .GroupBy(note => (
                          note.Beat,
+                         Overflow: note.OverflowColumn,
                          X: Math.Round(double.IsFinite(note.BgStartX) ? note.BgStartX : (note.Lane + 0.5) / 4.0, 4),
                          Width: Math.Round(note.SdvxWidthLanes, 2)))
                      .Where(group => group.Count() > 1)

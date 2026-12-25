@@ -2,6 +2,7 @@ using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using LumaChart.Core.Editing;
 using LumaChart.Core.Models;
+using LumaChart.RmFree.Core;
 
 namespace LumaChart.Online;
 
@@ -262,12 +263,14 @@ public static class OnlineChartSyncCodec
         foreach (var value in batch.UpsertNotes)
         {
             var note = FromOnline(value);
-            if (notes.TryGetValue(note.Id, out var existing)) CopyNote(note, existing);
-            else
+            if (notes.TryGetValue(note.Id, out var existing))
             {
-                document.Notes.Add(note);
-                notes[note.Id] = note;
+                var index = document.Notes.IndexOf(existing);
+                if (index >= 0) document.Notes[index] = note;
+                else document.Notes.Add(note);
             }
+            else document.Notes.Add(note);
+            notes[note.Id] = note;
         }
 
         var deleteTiming = batch.DeleteTimingIds.ToHashSet();
@@ -295,8 +298,204 @@ public static class OnlineChartSyncCodec
         note.Group,
         note.IsDraft,
         note.DraftColumn,
-        note.UnknownData?.ToJsonString(),
+        PackUnknownWithLumaState(note),
         note.OnlineCreatorUserId);
+
+    private const string LumaStateKey = "__lumaOnlineNoteState";
+
+    /// <summary>
+    /// The room protocol only has fields for native Malody notes. Pack every
+    /// Luma extension (RM Free, 4KSP/Vivid, 风味4K, decorations, SDVX, FreeX)
+    /// inside the existing UnknownJson string so the server keeps it verbatim
+    /// and a remote client does not downgrade these Notes to native taps/holds.
+    /// </summary>
+    private static string? PackUnknownWithLumaState(ChartNote note)
+    {
+        var unknown = note.UnknownData?.DeepClone().AsObject() ?? new JsonObject();
+        unknown.Remove(LumaStateKey);
+        var s = new JsonObject
+        {
+            ["rmKind"] = note.RmKind.HasValue ? (int)note.RmKind.Value : null,
+            ["rmX"] = note.RmX,
+            ["rmFlickUnits"] = note.RmFlickUnits,
+            ["rmkH"] = note.RmKeysoundHead,
+            ["rmkM"] = note.RmKeysoundMiddle,
+            ["rmkT"] = note.RmKeysoundTail,
+            ["vividType"] = note.VividType,
+            ["vividWidth"] = note.VividWidth,
+            ["subCol"] = note.VividSubColumn,
+            ["subW"] = note.VividSubWidth,
+            ["decalW0"] = note.DecalWidthStartQuarters,
+            ["decalW1"] = note.DecalWidthEndQuarters,
+            ["strict"] = note.VividStrict,
+            ["mine"] = note.VividMine,
+            ["color"] = note.VividColor,
+            ["gradient"] = note.VividGradient,
+            ["script"] = note.VividScriptEffect,
+            ["sideColor"] = note.VividSideColor,
+            ["playSound"] = note.VividPlaySound,
+            ["opacity"] = note.VividOpacity,
+            ["opacityExplicit"] = note.VividOpacityExplicit,
+            ["opacityHead"] = note.VividOpacityHead,
+            ["opacityTail"] = note.VividOpacityTail,
+            ["gradientOpacities"] = note.VividGradientOpacities,
+            ["noOutline"] = note.VividNoOutline,
+            ["direction"] = note.VividDirection,
+            ["angle"] = note.VividAngle,
+            ["curve"] = note.VividCurve,
+            ["glyph"] = note.VividGlyph,
+            ["glyphScale"] = note.VividGlyphScale,
+            ["glyphScaleX"] = note.VividGlyphScaleX,
+            ["glyphStraight"] = note.VividGlyphStraight,
+            ["glyphFont"] = note.VividGlyphFontFamily,
+            ["glyphMode"] = note.VividGlyphRenderMode,
+            ["mediaData"] = note.VividMediaData,
+            ["mediaName"] = note.VividMediaName,
+            ["mediaTint"] = note.VividMediaTint,
+            ["mediaTintStrength"] = note.VividMediaTintStrength,
+            ["flickGlobal"] = note.VividFlickGlobalColor,
+            ["showExLabel"] = note.VividShowExLabel,
+            ["bgStartX"] = double.IsFinite(note.BgStartX) ? (double?)note.BgStartX : null,
+            ["bgEndX"] = double.IsFinite(note.BgEndX) ? (double?)note.BgEndX : null,
+            ["freeX"] = double.IsFinite(note.FreeX) ? (double?)note.FreeX : null,
+            ["bgStartW"] = double.IsFinite(note.BgStartWidth) ? (double?)note.BgStartWidth : null,
+            ["bgEndW"] = double.IsFinite(note.BgEndWidth) ? (double?)note.BgEndWidth : null,
+            ["bgCurveBefore"] = note.BgCurveBefore,
+            ["bgCurveAfter"] = note.BgCurveAfter,
+            ["bgWaveDensity"] = note.BgWaveDensity,
+            ["bgAmpBefore"] = note.BgAmpBefore,
+            ["bgAmpAfter"] = note.BgAmpAfter,
+            ["bgFreeBounds"] = note.BgFreeBounds,
+            ["sdvxFree"] = note.SdvxFreePlacement,
+            ["sdvxOob"] = note.SdvxOutOfBounds,
+            ["sdvxSeamless"] = note.SdvxSeamless,
+            ["sdvxEffect"] = note.SdvxEffect,
+            ["sdvxEffectStrength"] = note.SdvxEffectStrength,
+            ["sdvxEffectMask"] = note.SdvxEffectMask,
+            ["sdvxWidth"] = note.SdvxWidthLanes,
+            ["sdvxOpacity"] = note.SdvxOpacity,
+            ["sdvxCurve"] = note.SdvxCurveType,
+            ["overflow"] = note.OverflowColumn
+        };
+        if (note.RmSlidePoints is { Count: > 0 } slide)
+        {
+            s["rmSlide"] = new JsonArray(slide.Select(point => (JsonNode)new JsonObject
+            {
+                ["beat"] = point.Beat.Ticks,
+                ["x"] = point.X
+            }).ToArray());
+        }
+        if (note.BgNodes is { Count: > 0 } bgNodes)
+        {
+            s["bgNodes"] = new JsonArray(bgNodes.Select(node => (JsonNode)new JsonObject
+            {
+                ["beat"] = double.IsFinite(node.Beat) ? node.Beat : null,
+                ["x"] = node.X,
+                ["width"] = node.Width,
+                ["curve"] = node.CurveAfter
+            }).ToArray());
+        }
+        unknown[LumaStateKey] = s;
+        return unknown.ToJsonString();
+    }
+
+    private static void ApplyLumaState(ChartNote note, JsonObject s)
+    {
+        int? ReadInt(string key, int? fallback = null) =>
+            s[key] is JsonValue v && v.TryGetValue<int>(out var value) ? value : fallback;
+        double? ReadDouble(string key, double? fallback = null) =>
+            s[key] is JsonValue v && v.TryGetValue<double>(out var value) && double.IsFinite(value) ? value : fallback;
+        bool ReadBool(string key, bool fallback) =>
+            s[key] is JsonValue v && v.TryGetValue<bool>(out var value) ? value : fallback;
+        string? ReadString(string key, string? fallback = null) =>
+            s[key] is JsonValue v && v.TryGetValue<string>(out var value) ? value : fallback;
+
+        note.RmKind = ReadInt("rmKind") is { } rmKind ? (RmNoteKind)rmKind : null;
+        note.RmX = ReadInt("rmX", note.RmX) ?? note.RmX;
+        note.RmFlickUnits = ReadInt("rmFlickUnits", note.RmFlickUnits) ?? note.RmFlickUnits;
+        note.RmKeysoundHead = ReadBool("rmkH", note.RmKeysoundHead);
+        note.RmKeysoundMiddle = ReadBool("rmkM", note.RmKeysoundMiddle);
+        note.RmKeysoundTail = ReadBool("rmkT", note.RmKeysoundTail);
+        if (s["rmSlide"] is JsonArray slide)
+        {
+            note.RmSlidePoints = slide.OfType<JsonObject>().Select(point => new RmSlidePoint
+            {
+                Beat = new RmBeat((long)(ReadIntFrom(point, "beat") ?? 0)),
+                X = ReadIntFrom(point, "x") ?? 0
+            }).ToList();
+        }
+        note.VividType = ReadInt("vividType", note.VividType);
+        note.VividWidth = ReadInt("vividWidth", note.VividWidth) ?? note.VividWidth;
+        note.VividSubColumn = ReadInt("subCol", note.VividSubColumn) ?? note.VividSubColumn;
+        note.VividSubWidth = ReadInt("subW", note.VividSubWidth) ?? note.VividSubWidth;
+        note.DecalWidthStartQuarters = ReadInt("decalW0", note.DecalWidthStartQuarters) ?? note.DecalWidthStartQuarters;
+        note.DecalWidthEndQuarters = ReadInt("decalW1", note.DecalWidthEndQuarters) ?? note.DecalWidthEndQuarters;
+        note.VividStrict = ReadBool("strict", note.VividStrict);
+        note.VividMine = ReadBool("mine", note.VividMine);
+        note.VividColor = ReadString("color", note.VividColor);
+        note.VividGradient = ReadString("gradient", note.VividGradient) ?? "";
+        note.VividScriptEffect = ReadString("script", note.VividScriptEffect) ?? "";
+        note.VividSideColor = ReadBool("sideColor", note.VividSideColor);
+        note.VividPlaySound = ReadBool("playSound", note.VividPlaySound);
+        note.VividOpacity = ReadInt("opacity", note.VividOpacity) ?? note.VividOpacity;
+        note.VividOpacityExplicit = ReadBool("opacityExplicit", note.VividOpacityExplicit);
+        note.VividOpacityHead = ReadInt("opacityHead", note.VividOpacityHead) ?? note.VividOpacityHead;
+        note.VividOpacityTail = ReadInt("opacityTail", note.VividOpacityTail) ?? note.VividOpacityTail;
+        note.VividGradientOpacities = ReadString("gradientOpacities", note.VividGradientOpacities) ?? "";
+        note.VividNoOutline = ReadBool("noOutline", note.VividNoOutline);
+        note.VividDirection = ReadInt("direction", note.VividDirection) ?? note.VividDirection;
+        note.VividAngle = ReadDouble("angle", note.VividAngle) ?? note.VividAngle;
+        note.VividCurve = ReadDouble("curve", note.VividCurve) ?? note.VividCurve;
+        note.VividGlyph = ReadString("glyph", note.VividGlyph) ?? "";
+        note.VividGlyphScale = ReadDouble("glyphScale", note.VividGlyphScale) ?? note.VividGlyphScale;
+        note.VividGlyphScaleX = ReadDouble("glyphScaleX", note.VividGlyphScaleX) ?? note.VividGlyphScaleX;
+        note.VividGlyphStraight = ReadBool("glyphStraight", note.VividGlyphStraight);
+        note.VividGlyphFontFamily = ReadString("glyphFont", note.VividGlyphFontFamily) ?? "";
+        note.VividGlyphRenderMode = ReadInt("glyphMode", note.VividGlyphRenderMode) ?? note.VividGlyphRenderMode;
+        note.VividMediaData = ReadString("mediaData", note.VividMediaData) ?? "";
+        note.VividMediaName = ReadString("mediaName", note.VividMediaName) ?? "";
+        note.VividMediaTint = ReadBool("mediaTint", note.VividMediaTint);
+        note.VividMediaTintStrength = ReadInt("mediaTintStrength", note.VividMediaTintStrength) ?? note.VividMediaTintStrength;
+        note.VividFlickGlobalColor = ReadBool("flickGlobal", note.VividFlickGlobalColor);
+        note.VividShowExLabel = ReadBool("showExLabel", note.VividShowExLabel);
+        note.BgStartX = ReadDouble("bgStartX", null) ?? double.NaN;
+        note.BgEndX = ReadDouble("bgEndX", null) ?? double.NaN;
+        note.FreeX = ReadDouble("freeX", null) ?? double.NaN;
+        note.BgStartWidth = ReadDouble("bgStartW", null) ?? double.NaN;
+        note.BgEndWidth = ReadDouble("bgEndW", null) ?? double.NaN;
+        note.BgCurveBefore = ReadInt("bgCurveBefore", note.BgCurveBefore) ?? note.BgCurveBefore;
+        note.BgCurveAfter = ReadInt("bgCurveAfter", note.BgCurveAfter) ?? note.BgCurveAfter;
+        note.BgWaveDensity = ReadDouble("bgWaveDensity", note.BgWaveDensity) ?? note.BgWaveDensity;
+        note.BgAmpBefore = ReadDouble("bgAmpBefore", note.BgAmpBefore) ?? note.BgAmpBefore;
+        note.BgAmpAfter = ReadDouble("bgAmpAfter", note.BgAmpAfter) ?? note.BgAmpAfter;
+        note.BgFreeBounds = ReadBool("bgFreeBounds", note.BgFreeBounds);
+        if (s["bgNodes"] is JsonArray nodes)
+        {
+            note.BgNodes = nodes.OfType<JsonObject>().Select(node => new VividBgNode
+            {
+                Beat = ReadDoubleFrom(node, "beat") ?? double.NaN,
+                X = ReadDoubleFrom(node, "x") ?? 0.5,
+                Width = ReadDoubleFrom(node, "width") ?? 0.25,
+                CurveAfter = ReadIntFrom(node, "curve") ?? 0
+            }).ToList();
+        }
+        note.SdvxFreePlacement = ReadBool("sdvxFree", note.SdvxFreePlacement);
+        note.SdvxOutOfBounds = ReadBool("sdvxOob", note.SdvxOutOfBounds);
+        note.SdvxSeamless = ReadBool("sdvxSeamless", note.SdvxSeamless);
+        note.SdvxEffect = ReadInt("sdvxEffect", note.SdvxEffect) ?? note.SdvxEffect;
+        note.SdvxEffectStrength = ReadInt("sdvxEffectStrength", note.SdvxEffectStrength) ?? note.SdvxEffectStrength;
+        note.SdvxEffectMask = ReadInt("sdvxEffectMask", note.SdvxEffectMask) ?? note.SdvxEffectMask;
+        note.SdvxWidthLanes = ReadDouble("sdvxWidth", note.SdvxWidthLanes) ?? note.SdvxWidthLanes;
+        note.SdvxOpacity = ReadInt("sdvxOpacity", note.SdvxOpacity) ?? note.SdvxOpacity;
+        note.SdvxCurveType = ReadString("sdvxCurve", note.SdvxCurveType) ?? note.SdvxCurveType;
+        note.OverflowColumn = ReadInt("overflow", note.OverflowColumn) ?? note.OverflowColumn;
+    }
+
+    private static int? ReadIntFrom(JsonObject obj, string key) =>
+        obj[key] is JsonValue v && v.TryGetValue<int>(out var value) ? value : null;
+
+    private static double? ReadDoubleFrom(JsonObject obj, string key) =>
+        obj[key] is JsonValue v && v.TryGetValue<double>(out var value) && double.IsFinite(value) ? value : null;
 
     private static OnlineChartMetadata ToOnline(ChartMetadata metadata) => new(
         metadata.Title, metadata.TitleOriginal, metadata.Artist, metadata.ArtistOriginal,
@@ -342,20 +541,30 @@ public static class OnlineChartSyncCodec
         item.UnknownData?.ToJsonString(),
         item.OnlineCreatorUserId);
 
-    private static ChartNote FromOnline(OnlineChartNote note) => new()
+    private static ChartNote FromOnline(OnlineChartNote note)
     {
-        Id = note.Id,
-        Lane = note.Lane,
-        Beat = FromOnline(note.Beat),
-        EndBeat = note.EndBeat == null ? null : FromOnline(note.EndBeat),
-        Sound = note.Sound,
-        Volume = note.Volume,
-        Group = note.Group,
-        IsDraft = note.IsDraft,
-        DraftColumn = note.DraftColumn,
-        UnknownData = ParseObject(note.UnknownJson)
-        , OnlineCreatorUserId = note.CreatorUserId
-    };
+        var unknown = ParseObject(note.UnknownJson);
+        var result = new ChartNote
+        {
+            Id = note.Id,
+            Lane = note.Lane,
+            Beat = FromOnline(note.Beat),
+            EndBeat = note.EndBeat == null ? null : FromOnline(note.EndBeat),
+            Sound = note.Sound,
+            Volume = note.Volume,
+            Group = note.Group,
+            IsDraft = note.IsDraft,
+            DraftColumn = note.DraftColumn,
+            OnlineCreatorUserId = note.CreatorUserId
+        };
+        if (unknown?[LumaStateKey] is JsonObject state)
+        {
+            ApplyLumaState(result, state);
+            unknown.Remove(LumaStateKey);
+        }
+        result.UnknownData = unknown is { Count: > 0 } ? unknown : null;
+        return result;
+    }
 
     private static TimingEvent FromOnline(OnlineChartTiming item) => new()
     {

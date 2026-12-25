@@ -24,6 +24,7 @@ public sealed record QuickDecorationPreset(
 /// <summary>In-editor 4KSP note picker with 可用/更多 note tabs, color grid, eyedropper and extra note kinds.</summary>
 public sealed partial class VividNotePalette : UserControl
 {
+    private const string ColorToolEntryHint = "请在快捷工具栏打开「颜色工具」（可移动窗口：基本颜色 / 色号盘 / 自定义颜色 / 渐变与分段不透明度）。";
     private List<string> quickFontLabelValues = [];
     private List<string> quickFontFamilyValues = [];
     private LumaComboBox? quickFontSelector;
@@ -68,9 +69,12 @@ public sealed partial class VividNotePalette : UserControl
     private readonly StackPanel colorRow;
     private readonly StackPanel singleOptionRow;
     private readonly StackPanel backgroundPanel;
+    private readonly StackPanel scriptPanel = new() { Spacing = 4, IsVisible = false };
+    private readonly TextBox scriptBox = new();
     private readonly StackPanel flickPanel;
     private readonly StackPanel maskShapePanel = new() { Spacing = 3 };
     private readonly Button[] maskShapeButtons = new Button[5];
+    private readonly Button[] maskCurveButtons = new Button[9];
     private readonly StackPanel decalOptionsPanel = new() { Spacing = 4 };
     private readonly CheckBox decalMuteSoundBox = new();
     private readonly LumaComboBox decalWidthCombo = new();
@@ -83,13 +87,16 @@ public sealed partial class VividNotePalette : UserControl
     private readonly CheckBox flickGlobalBox;
     private readonly Slider bgCenterSlider;
     private readonly Slider bgWidthSlider;
+    private readonly Slider bgDensitySlider;
+    private readonly Slider bgAmpBeforeSlider;
+    private readonly Slider bgAmpAfterSlider;
     private readonly TextBox bgCenterInput = new();
     private readonly TextBox bgWidthInput = new();
     private readonly TextBlock bgInputHint = new();
     private readonly TextBox overallWidthBox = new();
     private readonly Button overallWidthApplyButton = new();
     private readonly TextBlock overallWidthHint = new();
-    private readonly Button bgCurveButton;
+    private readonly LumaComboBox bgCurveCombo = new();
     private readonly CheckBox bgFreeBox;
     private readonly CheckBox bgFreePlacementBox;
     private readonly TextBlock bgNodeInfo;
@@ -121,6 +128,14 @@ public sealed partial class VividNotePalette : UserControl
     private readonly TextBox sdvxCustomColorBox = new();
     private readonly VividColorRing sdvxColorRing = new();
     private readonly CheckBox oobPlacementBox = new();
+    private readonly CheckBox laneDetachBox = new() { Content = "实验性：取消定轨（放置任意 Note 不吸附轨道）", FontSize = 11 };
+    private readonly CheckBox hideOobLabelsBox = new() { Content = "隐藏超界轨道上方提示文字（超界 ±N）", FontSize = 11 };
+    private readonly CheckBox hideVerticalGuidesBox = new() { Content = "隐藏轨道之间的竖直分隔线", FontSize = 11 };
+    private readonly CheckBox notesAboveMaskBox = new() { Content = "其他 Note 显示在遮蔽/染色 Note 上方（默认开）", FontSize = 11, IsChecked = true };
+    public event Action<bool>? LaneDetachRequested;
+    public event Action<bool>? HideOobLabelsRequested;
+    public event Action<bool>? HideVerticalGuidesRequested;
+    public event Action<bool>? NotesAboveMaskRequested;
     private readonly TextBox oobStartBox = new();
     private readonly TextBox oobEndBox = new();
     private readonly LumaComboBox oobLeftCombo = new();
@@ -145,6 +160,10 @@ public sealed partial class VividNotePalette : UserControl
     private readonly Button subColumnWidthApplyButton = new();
     private int subColumnWidthValue = 4;
     private int decalWidthValue = 4;
+    private int tintFrontWidthValue = 4;
+    private int tintBackWidthValue = 4;
+    private readonly LumaComboBox decalFrontWidthCombo = new();
+    private readonly LumaComboBox decalBackWidthCombo = new();
     private bool syncingExperiments;
     private readonly LumaComboBox sdvxStrengthCombo = new();
     private readonly Button[] sdvxOpacityButtons = new Button[4];
@@ -173,6 +192,9 @@ public sealed partial class VividNotePalette : UserControl
     /// <summary>Toggle the SDVX arc/big note preview on the timeline editor.</summary>
     public event Action<bool>? SdvxPreviewToggleRequested;
     public event Action<bool>? OutOfBoundsSettingsRequested;
+    public event Action<int, int>? OobNewTrackSettingsChanged;
+    public int OobNewSubColumn => Math.Clamp(oobSubColumnCombo.SelectedIndex, 0, 3);
+    public int OobNewWidthQuarters => Math.Clamp(oobWidthCombo.SelectedIndex + 1, 1, 4);
     public event Action<bool, int>? WideKeySettingsRequested;
     public event Action<int>? ViewDistanceRequested;
     public event Action<bool>? ViewDistanceModeRequested;
@@ -182,6 +204,8 @@ public sealed partial class VividNotePalette : UserControl
     public event Action<int, bool>? SubColumnWidthRequested;
     /// <summary>Current track mask/tint placement width in quarter-lane slots (1..16).</summary>
     public event Action<int>? TrackDecalWidthRequested;
+    /// <summary>Tint Note front/back widths in quarter-lane slots (1..16 each).</summary>
+    public event Action<int, int>? DecalWidthPairRequested;
     /// <summary>Start ghost preview placement for a quick-decoration preset.</summary>
     public event Action<QuickDecorationPreset>? QuickDecorationPreviewRequested;
     /// <summary>Quick-decoration options changed while a preview may be active.</summary>
@@ -281,7 +305,7 @@ public sealed partial class VividNotePalette : UserControl
         var quickDecorTypes = new[] { "背景装饰", "遮蔽", "染色", "多媒体" };
         var quickDecorCategories = new[]
         {
-            "默认形状", "大写字母", "小写字母", "数字", "特殊符号", "多语言", "Emoji", "自定义文字"
+            "默认形状", "大写字母", "小写字母", "数字", "特殊符号", "多语言", "Emoji", "自定义文字", "其他"
         };
         var hiragana = "あいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほまみむめもやゆよらりるれろわをん";
         var katakana = "アイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホマミムメモヤユヨラリルレロワヲン";
@@ -313,7 +337,9 @@ public sealed partial class VividNotePalette : UserControl
                 .Concat(TextElements("★☆♠♣♥♦♪♫→←↑↓✓✗※℃©®™")).ToArray(),
             ["多语言"] = multiSections.SelectMany(section => section.Glyphs).ToArray(),
             ["Emoji"] = TextElements(emojiSamples),
-            ["自定义文字"] = ["输入汉字"]
+            ["自定义文字"] = ["输入汉字"],
+            // 便捷装饰「其他」分类：背景装饰 / 遮蔽 / 染色 三种类型都支持。
+            ["其他"] = ["音乐波形", "锯齿"]
         };
         var quickDecorSections = new Dictionary<string, (string Label, string[] Glyphs)[]>
         {
@@ -404,12 +430,18 @@ public sealed partial class VividNotePalette : UserControl
         var quickWidthOrdered = false;
         var quickRotationValue = 0.0;
         var quickGlyphMode = 0;
+        var quickWaveDensity = 4.0;
+        var quickWaveAmpBefore = 1.0;
+        var quickWaveAmpAfter = 1.0;
+        var quickWaveLengthBeats = 2.0;
+        var quickWaveWidthLanes = 1.0;
         // 多媒体装饰：图片/GIF 以 base64 内嵌保存，支持缩放/宽高/透明度与染色浓度。
         var quickMediaData = "";
         var quickMediaName = "";
         var quickMediaTint = false;
         var quickMediaTintStrength = 100.0;
         var quickMediaPanel = new StackPanel { Spacing = 4, IsVisible = false };
+        var quickWavePanel = new StackPanel { Spacing = 3, IsVisible = false };
         var quickMediaImportRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5 };
         var quickMediaPathBox = new TextBox
         {
@@ -548,7 +580,12 @@ public sealed partial class VividNotePalette : UserControl
             };
             quickColorRow.Children.Add(colorButton);
         }
-        quickDecorationPanel.Children.Add(quickColorRow);
+        // 颜色选择已统一迁到可移动的「颜色工具」窗口；便捷装饰这里只提示入口。
+        quickDecorationPanel.Children.Add(new TextBlock
+        {
+            Text = "颜色：" + ColorToolEntryHint,
+            FontSize = 10, Foreground = new SolidColorBrush(Color.Parse("#9AA4AA")), TextWrapping = TextWrapping.Wrap
+        });
         var quickColorCustomRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5 };
         var quickColorBox = new TextBox
         {
@@ -573,7 +610,7 @@ public sealed partial class VividNotePalette : UserControl
         };
         quickColorCustomRow.Children.Add(quickColorBox);
         quickColorCustomRow.Children.Add(quickColorApply);
-        quickDecorationPanel.Children.Add(quickColorCustomRow);
+        // quickColorCustomRow 保留对象只为兼容旧代码路径，不再加入界面。
         AutomationProperties.SetAutomationId(quickOrderedBox, "VividNotePicker.QuickDecoration.Ordered");
         AutomationProperties.SetAutomationId(quickFreeBox, "VividNotePicker.QuickDecoration.Free");
         ToolTip.SetTip(quickOrderedBox, "默认开启：在 4 轨各 1/2 的 8 个判定范围（半轨槽）内生成鬼影，不可超出轨道。");
@@ -868,6 +905,64 @@ public sealed partial class VividNotePalette : UserControl
             }
             QuickDecorationOptionsChanged?.Invoke(BuildQuickPreset());
         };
+        // 「其他」分类（音乐波形 / 锯齿）的快捷功能：密度、前幅度、后幅度。
+        // 三种便捷装饰类型都复用这些参数，背景装饰绘制波形条带，遮蔽/染色绘制波形裁剪/染色条带。
+        quickWavePanel.Children.Add(new TextBlock
+        {
+            Text = "其他形状功能（背景装饰 / 遮蔽 / 染色均生效）", FontSize = 10, FontWeight = FontWeight.SemiBold,
+            Foreground = new SolidColorBrush(Color.Parse("#9FB9CC"))
+        });
+        var quickWaveRow = new WrapPanel { Orientation = Orientation.Horizontal };
+        void AddQuickWaveField(string label, string value, string id, Action<double> apply)
+        {
+            var box = new TextBox { Width = 48, Height = 26, FontSize = 11, Text = value, Margin = new Thickness(0, 0, 8, 0) };
+            AutomationProperties.SetAutomationId(box, id);
+            box.LostFocus += (_, _) =>
+            {
+                if (TryParseQuickNumber(box.Text, out var parsed))
+                {
+                    apply(parsed);
+                    QuickDecorationOptionsChanged?.Invoke(BuildQuickPreset());
+                }
+            };
+            quickWaveRow.Children.Add(new TextBlock { Text = label, FontSize = 11, VerticalAlignment = VerticalAlignment.Center, Foreground = new SolidColorBrush(Color.Parse("#D7DDE2")) });
+            quickWaveRow.Children.Add(box);
+        }
+        AddQuickWaveField("长度(拍)", "2", "VividNotePicker.QuickDecoration.WaveLength", value =>
+        {
+            quickWaveLengthBeats = Math.Clamp(value, 0.05, 256);
+            QuickDecorationOptionsChanged?.Invoke(BuildQuickPreset());
+        });
+        AddQuickWaveField("宽度(轨)", "1", "VividNotePicker.QuickDecoration.WaveWidth", value =>
+        {
+            quickWaveWidthLanes = Math.Clamp(value, 0.05, 16);
+            QuickDecorationOptionsChanged?.Invoke(BuildQuickPreset());
+        });
+        AddQuickWaveField("波形密度", "4", "VividNotePicker.QuickDecoration.WaveDensity", value =>
+        {
+            quickWaveDensity = Math.Clamp(value, 1, 64);
+            style = style with { BgWaveDensity = quickWaveDensity };
+            NotifyChanged();
+        });
+        AddQuickWaveField("起始幅度%", "100", "VividNotePicker.QuickDecoration.WaveAmpBefore", value =>
+        {
+            quickWaveAmpBefore = Math.Clamp(value / 100.0, 0, 2);
+            style = style with { BgAmpBefore = quickWaveAmpBefore };
+            NotifyChanged();
+        });
+        AddQuickWaveField("结束幅度%", "100", "VividNotePicker.QuickDecoration.WaveAmpAfter", value =>
+        {
+            quickWaveAmpAfter = Math.Clamp(value / 100.0, 0, 2);
+            style = style with { BgAmpAfter = quickWaveAmpAfter };
+            NotifyChanged();
+        });
+        quickWavePanel.Children.Add(quickWaveRow);
+        quickWavePanel.Children.Add(new TextBlock
+        {
+            Text = "长度(拍)=装饰纵向持续时间；宽度(轨)=横向宽度（1=一整条标准轨）；密度=每拍周期数（1–64）；幅度 0–200%。修改后立即更新鬼影，放置后可继续改参数并应用。",
+            FontSize = 10, Foreground = new SolidColorBrush(Color.Parse("#9AA4AA")), TextWrapping = TextWrapping.Wrap
+        });
+        quickDecorationPanel.Children.Add(quickWavePanel);
         var quickDecorButton = new Button { Content = "预览放置", MinWidth = 100, Height = 30 };
         ApplyButtonBase(quickDecorButton);
         AutomationProperties.SetAutomationId(quickDecorButton, "VividNotePicker.QuickDecoration.Preview");
@@ -882,7 +977,11 @@ public sealed partial class VividNotePalette : UserControl
             var options = quickDecorByCategory[quickDecorCategories[categoryIndex]];
             var presetIndex = Math.Clamp(quickDecorPresetCombo.SelectedIndex, 0, Math.Max(0, options.Length - 1));
             var presetName = options[presetIndex];
-            if (kind != 40 && !string.Equals(presetName, "默认形状", StringComparison.Ordinal))
+            var isOtherCategory = string.Equals(quickDecorCategories[categoryIndex], "其他", StringComparison.Ordinal);
+            var waveCurve = isOtherCategory
+                ? (string.Equals(presetName, "锯齿", StringComparison.Ordinal) ? 8 : 7)
+                : -1;
+            if (kind != 40 && !isOtherCategory && !string.Equals(presetName, "默认形状", StringComparison.Ordinal))
                 glyph = presetName;
             var baseStyle = style.Normalized();
             var quickStyle = kind is 30 or 31
@@ -890,13 +989,29 @@ public sealed partial class VividNotePalette : UserControl
                 {
                     Kind = kind,
                     Direction = Math.Clamp(style.Direction, 0, 4),
+                    Curve = waveCurve >= 0 ? waveCurve : 0,
+                    BgWaveDensity = quickWaveDensity,
+                    BgAmpBefore = quickWaveAmpBefore,
+                    BgAmpAfter = quickWaveAmpAfter,
                     Opacity = kind == 31 ? quickOpacityValue : baseStyle.Opacity
                 }
-                : baseStyle with { Kind = kind, Opacity = quickOpacityValue };
+                : baseStyle with
+                {
+                    Kind = kind,
+                    Curve = waveCurve >= 0 ? waveCurve : 0,
+                    BgWaveDensity = quickWaveDensity,
+                    BgAmpBefore = quickWaveAmpBefore,
+                    BgAmpAfter = quickWaveAmpAfter,
+                    Opacity = quickOpacityValue
+                };
+            // 「其他」分类自带长度/宽度输入，不再要求先点上方通用「应用字号」。
+            var effectiveWidthLanes = isOtherCategory ? quickWaveWidthLanes : quickWidthLanes;
+            var effectiveHeightBeats = isOtherCategory ? quickWaveLengthBeats : quickHeightBeats;
             return new QuickDecorationPreset(
                 kind, glyph, quickStyle, 1.0,
                 quickOrderedBox.IsChecked == true, false,
-                quickScaleX, quickScaleY, quickWidthLanes, quickHeightBeats,
+                isOtherCategory ? 1.0 : quickScaleX, isOtherCategory ? 1.0 : quickScaleY,
+                effectiveWidthLanes, effectiveHeightBeats,
                 quickWidthOrdered, quickFontFamily,
                 quickMediaData, quickMediaName, quickMediaTint, quickMediaTintStrength,
                 quickRotationValue, quickGlyphMode);
@@ -978,6 +1093,8 @@ public sealed partial class VividNotePalette : UserControl
                     quickDecorPresetCombo.SelectedIndex >= activeOptions.Length)
                     quickDecorPresetCombo.SelectedIndex = 0;
                 RenderQuickDecorPresetTable();
+                quickWavePanel.IsVisible = typeIndex != 3 &&
+                    string.Equals(quickDecorCategories[activeCategoryIndex], "其他", StringComparison.Ordinal);
                 quickShapePanel.IsVisible = typeIndex is 1 or 2;
                 if (typeIndex is 1 or 2)
                 {
@@ -1220,6 +1337,91 @@ public sealed partial class VividNotePalette : UserControl
             kindRow.Children.Add(button);
         }
         morePanel.Children.Add(kindRow);
+        // 脚本效果 Note：简化成「预设 + 幅度/时间/曲线/恢复」四个直白参数。
+        // 不再要求手写 "类型|幅度=...;时间=..." 长脚本；放下 Note 后在编辑页立即生效。
+        scriptPanel.Children.Add(new TextBlock
+        {
+            Text = "脚本效果 Note：选预设 → 调参数 → 点「应用脚本效果」；放置后在编辑页始终生效，无需额外开关。",
+            FontSize = 10,
+            Foreground = new SolidColorBrush(Color.Parse("#9AA4AA")),
+            TextWrapping = TextWrapping.Wrap
+        });
+        var scriptPresetNames = new[] { "区域倒转", "单轨静止", "扩大视角", "音符横向移动", "滤镜:黑白", "滤镜:反色", "滤镜:霓虹" };
+        var scriptPresetCombo = new LumaComboBox
+        {
+            ItemsSource = scriptPresetNames, FontSize = 11, MinHeight = 30, Width = 190,
+            HorizontalAlignment = HorizontalAlignment.Left, SelectedIndex = 0
+        };
+        AutomationProperties.SetAutomationId(scriptPresetCombo, "VividNotePicker.Script.Preset");
+        var scriptParamRow = new WrapPanel { Orientation = Orientation.Horizontal };
+        TextBox MakeScriptParamBox(string value, string id, double width = 50)
+        {
+            var box = new TextBox { Width = width, Height = 26, FontSize = 11, Text = value, Margin = new Thickness(0, 0, 6, 0) };
+            AutomationProperties.SetAutomationId(box, id);
+            return box;
+        }
+        scriptParamRow.Children.Add(new TextBlock { Text = "幅度", FontSize = 10, Foreground = new SolidColorBrush(Color.Parse("#D7DDE2")), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 3, 0) });
+        var scriptAmpBox = MakeScriptParamBox("1", "VividNotePicker.Script.Amplitude");
+        scriptParamRow.Children.Add(scriptAmpBox);
+        scriptParamRow.Children.Add(new TextBlock { Text = "时间", FontSize = 10, Foreground = new SolidColorBrush(Color.Parse("#D7DDE2")), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 3, 0) });
+        var scriptTimeBox = MakeScriptParamBox("0.5", "VividNotePicker.Script.Time");
+        scriptParamRow.Children.Add(scriptTimeBox);
+        scriptParamRow.Children.Add(new TextBlock { Text = "曲线", FontSize = 10, Foreground = new SolidColorBrush(Color.Parse("#D7DDE2")), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 3, 0) });
+        var scriptCurveCombo = new LumaComboBox
+        {
+            ItemsSource = VividNoteStyle.ArcCurveTypes, FontSize = 10, MinHeight = 26, Width = 68,
+            HorizontalAlignment = HorizontalAlignment.Left, SelectedIndex = 0
+        };
+        AutomationProperties.SetAutomationId(scriptCurveCombo, "VividNotePicker.Script.Curve");
+        scriptParamRow.Children.Add(scriptCurveCombo);
+        scriptParamRow.Children.Add(new TextBlock { Text = "恢复秒", FontSize = 10, Foreground = new SolidColorBrush(Color.Parse("#D7DDE2")), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 3, 0) });
+        var scriptRestoreBox = MakeScriptParamBox("0", "VividNotePicker.Script.Restore");
+        scriptParamRow.Children.Add(scriptRestoreBox);
+        scriptPanel.Children.Add(scriptPresetCombo);
+        scriptPanel.Children.Add(scriptParamRow);
+        string BuildScriptFromControls()
+        {
+            var amp = double.TryParse(scriptAmpBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var a) && double.IsFinite(a) ? Math.Clamp(a, 0.05, 4) : 1;
+            var time = double.TryParse(scriptTimeBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var t) && double.IsFinite(t) ? Math.Clamp(t, 0.05, 16) : 0.5;
+            var restore = double.TryParse(scriptRestoreBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var r) && double.IsFinite(r) ? Math.Clamp(r, 0, 60) : 0;
+            var curve = VividNoteStyle.ArcCurveTypes[Math.Clamp(scriptCurveCombo.SelectedIndex, 0, VividNoteStyle.ArcCurveTypes.Length - 1)];
+            return $"{scriptPresetNames[Math.Clamp(scriptPresetCombo.SelectedIndex, 0, scriptPresetNames.Length - 1)]}|幅度={amp:0.###};时间={time:0.###};曲线={curve};恢复={restore:0.###}";
+        }
+        void ApplyScriptSelection()
+        {
+            var script = BuildScriptFromControls();
+            scriptBox.Text = script;
+            style = style with { Kind = 50, ScriptEffect = script };
+            NormalizeState();
+            NotifyChanged();
+            QuickDecorationOptionsChanged?.Invoke(BuildQuickPreset());
+        }
+        scriptPresetCombo.SelectionChanged += (_, _) =>
+        {
+            if (syncing) return;
+            // 选预设即给出合理默认值，再点应用（或直接放置）即可。
+            var defaults = scriptPresetCombo.SelectedIndex switch
+            {
+                2 => (1.35, 0.5, 2.0), 3 => (1.0, 1.0, 2.0), _ => (1.0, 0.5, 0.0)
+            };
+            scriptAmpBox.Text = defaults.Item1.ToString("0.###", CultureInfo.InvariantCulture);
+            scriptTimeBox.Text = defaults.Item2.ToString("0.###", CultureInfo.InvariantCulture);
+            scriptRestoreBox.Text = defaults.Item3.ToString("0.###", CultureInfo.InvariantCulture);
+            scriptCurveCombo.SelectedIndex = scriptPresetCombo.SelectedIndex == 1 || scriptPresetCombo.SelectedIndex >= 4 ? 1 : 0;
+            ApplyScriptSelection();
+        };
+        scriptBox.IsVisible = false;
+        AutomationProperties.SetAutomationId(scriptBox, "VividNotePicker.Script.Effect");
+        var applyScriptButton = MakeChoiceButton("应用脚本效果", 11);
+        AutomationProperties.SetAutomationId(applyScriptButton, "VividNotePicker.Script.Apply");
+        applyScriptButton.Click += (_, _) => ApplyScriptSelection();
+        scriptPanel.Children.Add(applyScriptButton);
+        scriptPanel.Children.Add(new TextBlock
+        {
+            Text = "脚本 Note 的起点→终点拍 = 效果持续时间。幅度：视角缩放倍数 / 横向移动轨数（1=1轨）；时间(秒)：缓入时长，横向移动时为一个完整摆动周期；曲线：缓入/缓出曲线；恢复(秒)：到终点后平滑恢复的时长（0=结束时立刻还原）。效果仅在播放头进入该拍范围时生效。",
+            FontSize = 10, Foreground = new SolidColorBrush(Color.Parse("#9AA4AA")), TextWrapping = TextWrapping.Wrap
+        });
+        // 脚本效果 Note 已删除：脚本移到 Timing → 风味4K 标签页，不再作为 Note 放置。
 
         // ---------- 轨道类标签页（4KSP 音弧 / 天键 / 超界与轨道实验） ----------
         trackPanel = new StackPanel { Spacing = 6, IsVisible = false };
@@ -1422,7 +1624,11 @@ public sealed partial class VividNotePalette : UserControl
             sdvxColorButtons.Add(button);
             sdvxColorRow.Children.Add(button);
         }
-        sdvxPanel.Children.Add(sdvxColorRow);
+        sdvxPanel.Children.Add(new TextBlock
+        {
+            Text = "颜色：" + ColorToolEntryHint,
+            FontSize = 10, Foreground = new SolidColorBrush(Color.Parse("#9AA4AA")), TextWrapping = TextWrapping.Wrap
+        });
         var sdvxCustomRow = new WrapPanel { Orientation = Orientation.Horizontal };
         sdvxCustomColorBox.Width = 105;
         sdvxCustomColorBox.Height = 26;
@@ -1457,8 +1663,7 @@ public sealed partial class VividNotePalette : UserControl
         sdvxCustomRow.Children.Add(sdvxCustomColorBox);
         sdvxCustomRow.Children.Add(sdvxApplyCustom);
         sdvxCustomRow.Children.Add(sdvxRingToggle);
-        sdvxPanel.Children.Add(sdvxCustomRow);
-        sdvxPanel.Children.Add(sdvxRingPanel);
+        // SDVX 色号/色环输入已迁到「颜色工具」，原控件不再加入音符编辑面板。
         trackAdvancedPanel.Children.Add(sdvxPanel);
 
         var experimentsPanel = new StackPanel { Spacing = 4 };
@@ -1471,6 +1676,38 @@ public sealed partial class VividNotePalette : UserControl
         oobPlacementBox.FontSize = 11;
         AutomationProperties.SetAutomationId(oobPlacementBox, "VividNotePicker.Oob.Enable");
         experimentsPanel.Children.Add(oobPlacementBox);
+        AutomationProperties.SetAutomationId(laneDetachBox, "VividNotePicker.Experimental.LaneDetach");
+        ToolTip.SetTip(laneDetachBox, "实验性显示/放置：开启后，普通 Note（单键/长条/flick/EX 等）放置时保留鼠标的精确横向位置，不再吸附轨道列；随谱面保存。");
+        laneDetachBox.IsCheckedChanged += (_, _) =>
+        {
+            if (syncingExperiments) return;
+            LaneDetachRequested?.Invoke(laneDetachBox.IsChecked == true);
+        };
+        experimentsPanel.Children.Add(laneDetachBox);
+        AutomationProperties.SetAutomationId(hideOobLabelsBox, "VividNotePicker.Oob.HideLabels");
+        ToolTip.SetTip(hideOobLabelsBox, "隐藏每条超界轨道上方的「超界 -1 / 超界 5」提示文字；轨道框、分度线与放置功能不受影响。随谱面保存。");
+        hideOobLabelsBox.IsCheckedChanged += (_, _) =>
+        {
+            if (syncingExperiments) return;
+            HideOobLabelsRequested?.Invoke(hideOobLabelsBox.IsChecked == true);
+        };
+        experimentsPanel.Children.Add(hideOobLabelsBox);
+        AutomationProperties.SetAutomationId(hideVerticalGuidesBox, "VividNotePicker.HideVerticalGuides");
+        ToolTip.SetTip(hideVerticalGuidesBox, "编辑器全局显示：隐藏主轨各轨道之间的竖直分隔线（外边框保留）；对所有谱面立即生效并记住。");
+        hideVerticalGuidesBox.IsCheckedChanged += (_, _) =>
+        {
+            if (syncingExperiments) return;
+            HideVerticalGuidesRequested?.Invoke(hideVerticalGuidesBox.IsChecked == true);
+        };
+        experimentsPanel.Children.Add(hideVerticalGuidesBox);
+        AutomationProperties.SetAutomationId(notesAboveMaskBox, "VividNotePicker.NotesAboveMask");
+        ToolTip.SetTip(notesAboveMaskBox, "开启（默认）：普通/装饰 Note 绘制在遮蔽与染色 Note 之上，不会被遮蔽盖住；关闭则遮蔽/染色层盖在 Note 上方。随谱面保存。");
+        notesAboveMaskBox.IsCheckedChanged += (_, _) =>
+        {
+            if (syncingExperiments) return;
+            NotesAboveMaskRequested?.Invoke(notesAboveMaskBox.IsChecked == true);
+        };
+        experimentsPanel.Children.Add(notesAboveMaskBox);
         experimentsPanel.Children.Add(new TextBlock
         {
             Text = "添加超界段（位置 + 拍数范围：xx拍到xx拍）", FontSize = 11,
@@ -1539,6 +1776,10 @@ public sealed partial class VividNotePalette : UserControl
         AutomationProperties.SetAutomationId(oobWidthCombo, "VividNotePicker.Oob.NewWidth");
         ToolTip.SetTip(oobWidthCombo, "超界轨道宽度（1/4、1/2、3/4、1个标准轨）；1/4为最小单位");
         oobQuarterRow.Children.Add(oobWidthCombo);
+        oobSubColumnCombo.SelectionChanged += (_, _) =>
+            OobNewTrackSettingsChanged?.Invoke(OobNewSubColumn, OobNewWidthQuarters);
+        oobWidthCombo.SelectionChanged += (_, _) =>
+            OobNewTrackSettingsChanged?.Invoke(OobNewSubColumn, OobNewWidthQuarters);
         oobAddPanel.Children.Add(oobSideColsRow);
         oobAddPanel.Children.Add(oobPointsRow);
         oobAddPanel.Children.Add(oobQuarterRow);
@@ -1561,7 +1802,7 @@ public sealed partial class VividNotePalette : UserControl
         experimentsPanel.Children.Add(oobTrackStatusText);
         experimentsPanel.Children.Add(new TextBlock
         {
-            Text = "时间单位为「拍」：起点拍 → 终点拍，直接填写拍数；例如 234,1/2 与 234.5 等价，均表示第 234.5 拍（不再按标尺线号 +1 换算）。每条记录支持复制、粘贴、槽位/宽度调整；「复制」会连轨道内的 Note、遮蔽与染色一起复制，「轨道粘贴」把整条轨道放到当前红线、相同轨道位置。按 Enter、失焦或点「＋添加超界段」提交，数值随谱面保存。\n1–10 是标准轨道位置，不是数量：左侧第1轨/右侧第1轨最靠近主轨，第10轨最远；每轨可设4个1/4槽位与1/4–1轨宽度，左右各最多40个1/4轨道（加主轨16个，共96个轨道）。",
+            Text = "时间单位为「拍」：起点拍 → 终点拍，拍号与时间轴左侧拍号一致（从 1 起）；例如 234,1/2 与 234.5 等价，均表示时间轴上的第 234.5 拍。每条记录支持复制、粘贴、槽位/宽度调整；「复制」会连轨道内的 Note、遮蔽与染色一起复制，「轨道粘贴」把整条轨道放到当前红线、相同轨道位置。按 Enter、失焦或点「＋添加超界段」提交，数值随谱面保存。\n1–10 是标准轨道位置，不是数量：左侧第1轨/右侧第1轨最靠近主轨，第10轨最远；每轨可设4个1/4槽位与1/4–1轨宽度，左右各最多40个1/4轨道（加主轨16个，共96个轨道）。",
             FontSize = 10, Foreground = new SolidColorBrush(Color.Parse("#9AA4AA")), TextWrapping = TextWrapping.Wrap
         });
         wideKeyBox.Content = "1-20K 适配（实时切换 1-20K 轨道数，bumper 随轨道数自动左蓝中紫右红）";
@@ -1875,7 +2116,11 @@ public sealed partial class VividNotePalette : UserControl
         colorRingToggle.Click += (_, _) => colorRingPanel.IsVisible = !colorRingPanel.IsVisible;
         colorRow.Children.Add(colorRingToggle);
         colorRow.Children.Add(colorRingPanel);
-        morePanel.Children.Add(colorRow);
+        morePanel.Children.Add(new TextBlock
+        {
+            Text = "颜色 / 渐变 / 不透明度：" + ColorToolEntryHint,
+            FontSize = 10, Foreground = new SolidColorBrush(Color.Parse("#9AA4AA")), TextWrapping = TextWrapping.Wrap
+        });
 
         // Single-only options.
         sideColorBox = new CheckBox { Content = "左右染色（左两轨蓝，右两轨红）", FontSize = 11 };
@@ -2041,19 +2286,56 @@ public sealed partial class VividNotePalette : UserControl
         resetNode.Click += (_, _) => BackgroundResetOriginalRequested?.Invoke();
         fineRow.Children.Add(resetNode);
         backgroundPanel.Children.Add(fineRow);
-        bgCurveButton = MakeChoiceButton("B ▾", 11);
-        AutomationProperties.SetAutomationId(bgCurveButton, "VividNotePicker.Background.NextCurve");
-        ToolTip.SetTip(bgCurveButton, "当前节点到下一节点的曲线类型；点击循环切换 B/S/Si/So/SiSi/SoSi/SoSo");
-        bgCurveButton.Click += (_, _) =>
+        bgCurveCombo.ItemsSource = VividCurveNames;
+        bgCurveCombo.FontSize = 11;
+        bgCurveCombo.MinHeight = 28;
+        bgCurveCombo.Width = 110;
+        bgCurveCombo.SelectedIndex = Math.Clamp(style.BgAfterCurve, 0, VividCurveNames.Length - 1);
+        AutomationProperties.SetAutomationId(bgCurveCombo, "VividNotePicker.Background.NextCurve");
+        ToolTip.SetTip(bgCurveCombo, "直接选择当前节点到下一节点的曲线类型（B/S/Si/So/SiSi/SoSi/SoSo），不再轮流点击切换。");
+        bgCurveCombo.SelectionChanged += (_, _) =>
         {
-            style = style with { BgAfterCurve = (Math.Clamp(style.BgAfterCurve, 0, 6) + 1) % VividCurveNames.Length };
+            if (syncing || bgCurveCombo.SelectedIndex < 0) return;
+            style = style with { BgAfterCurve = Math.Clamp(bgCurveCombo.SelectedIndex, 0, VividCurveNames.Length - 1) };
             NormalizeState();
             NotifyChanged();
         };
         var curveRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
         curveRow.Children.Add(new TextBlock { Text = "当前节点 → 下一节点曲线", FontSize = 11, Foreground = new SolidColorBrush(Color.Parse("#D7DDE2")), VerticalAlignment = VerticalAlignment.Center });
-        curveRow.Children.Add(bgCurveButton);
+        curveRow.Children.Add(bgCurveCombo);
         backgroundPanel.Children.Add(curveRow);
+        var bgWaveRow = new WrapPanel { Orientation = Orientation.Horizontal };
+        bgWaveRow.Children.Add(new TextBlock { Text = "新形状", FontSize = 11, Foreground = new SolidColorBrush(Color.Parse("#D7DDE2")), VerticalAlignment = VerticalAlignment.Center });
+        void AddBgWaveButton(string label, int shape)
+        {
+            var button = MakeChoiceButton(label, 11);
+            AutomationProperties.SetAutomationId(button, $"VividNotePicker.Background.Shape{shape}");
+            button.Click += (_, _) =>
+            {
+                style = style with { Curve = shape };
+                NormalizeState();
+                NotifyChanged();
+            };
+            bgWaveRow.Children.Add(button);
+        }
+        AddBgWaveButton("普通", 0);
+        AddBgWaveButton("音乐波形", 7);
+        AddBgWaveButton("锯齿", 8);
+        backgroundPanel.Children.Add(bgWaveRow);
+        bgDensitySlider = MakeOptionSlider("波形密度", 1, 32, 1, Math.Clamp(style.BgWaveDensity, 1, 32));
+        bgAmpBeforeSlider = MakeOptionSlider("前幅度", 0, 200, 1, style.BgAmpBefore * 100);
+        bgAmpAfterSlider = MakeOptionSlider("后幅度", 0, 200, 1, style.BgAmpAfter * 100);
+        bgDensitySlider.ValueChanged += (_, _) => { if (!syncing) { style = style with { BgWaveDensity = bgDensitySlider.Value }; NotifyChanged(); } };
+        bgAmpBeforeSlider.ValueChanged += (_, _) => { if (!syncing) { style = style with { BgAmpBefore = bgAmpBeforeSlider.Value / 100.0 }; NotifyChanged(); } };
+        bgAmpAfterSlider.ValueChanged += (_, _) => { if (!syncing) { style = style with { BgAmpAfter = bgAmpAfterSlider.Value / 100.0 }; NotifyChanged(); } };
+        backgroundPanel.Children.Add(MakeSliderRow("波形密度", bgDensitySlider));
+        backgroundPanel.Children.Add(MakeSliderRow("前幅度%", bgAmpBeforeSlider));
+        backgroundPanel.Children.Add(MakeSliderRow("后幅度%", bgAmpAfterSlider));
+        backgroundPanel.Children.Add(new TextBlock
+        {
+            Text = "音乐波形 / 锯齿：密度为纵向重复次数；中心点沿用上方中心X；前后幅度分别控制起点与终点振幅。",
+            FontSize = 10, Foreground = new SolidColorBrush(Color.Parse("#9AA4AA")), TextWrapping = TextWrapping.Wrap
+        });
         bgFreeBox = new CheckBox { Content = "便捷超界（无视左右边界放置）", FontSize = 11 };
         AutomationProperties.SetAutomationId(bgFreeBox, "VividNotePicker.Background.FreeBounds");
         bgFreeBox.IsCheckedChanged += (_, _) =>
@@ -2182,7 +2464,32 @@ public sealed partial class VividNotePalette : UserControl
         maskShapePanel.Children.Add(maskShapeRow);
         maskShapePanel.Children.Add(new TextBlock
         {
-            Text = "单击放当前分度一整格，按住拖动放长条；超界轨道上使用相同形状。阴影/染色共用这五种形状，摆放不会自动翻转方向。",
+            Text = "曲线形状（B / S / SO / SI 及组合；“无”使用上方 5 种直线形状）",
+            FontSize = 11, Foreground = new SolidColorBrush(Color.Parse("#D7DDE2")), TextWrapping = TextWrapping.Wrap
+        });
+        var maskCurveRow = new WrapPanel { Orientation = Orientation.Horizontal };
+        var maskCurveLabels = new[] { "无", "B", "S", "SO", "SI", "SOSO", "SISI", "SISO", "SOSI" };
+        for (var i = 0; i < maskCurveLabels.Length; i++)
+        {
+            var curve = i;
+            var button = MakeChoiceButton(maskCurveLabels[i], 11);
+            AutomationProperties.SetAutomationId(button, $"VividNotePicker.MaskCurve.{curve}");
+            ToolTip.SetTip(button, curve == 0
+                ? "不使用曲线，沿用上方方形/四角形状"
+                : $"遮蔽/染色曲线：{maskCurveLabels[curve]}（纵向条带按该曲线弯折）");
+            button.Click += (_, _) =>
+            {
+                style = style with { Curve = curve };
+                NormalizeState();
+                NotifyChanged();
+            };
+            maskCurveButtons[curve] = button;
+            maskCurveRow.Children.Add(button);
+        }
+        maskShapePanel.Children.Add(maskCurveRow);
+        maskShapePanel.Children.Add(new TextBlock
+        {
+            Text = "单击放当前分度一整格，按住拖动放长条；超界轨道上使用相同形状。选择曲线后，条带会按 B/S/SO/SI 等曲线弯折，阴影/染色共用这些形状。",
             FontSize = 10, Foreground = new SolidColorBrush(Color.Parse("#9AA4AA")), TextWrapping = TextWrapping.Wrap
         });
 
@@ -2232,7 +2539,58 @@ public sealed partial class VividNotePalette : UserControl
             var index = decalWidthCombo.SelectedIndex;
             if (index < 0 || index > 15) return;
             decalWidthValue = index + 1;
+            tintFrontWidthValue = decalWidthValue;
+            tintBackWidthValue = decalWidthValue;
+            SyncTintWidthCombos();
             TrackDecalWidthRequested?.Invoke(decalWidthValue);
+        };
+
+        // Tint front/back widths: separate start/end widths in 1/4-lane units.
+        var tintWidthRow = new WrapPanel { Orientation = Orientation.Horizontal };
+        tintWidthRow.Children.Add(new TextBlock
+        {
+            Text = "染色前宽", FontSize = 10, Foreground = new SolidColorBrush(Color.Parse("#D7DDE2")),
+            VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 4, 0)
+        });
+        decalFrontWidthCombo.ItemsSource = QuarterWidthNumbers;
+        decalFrontWidthCombo.SelectedIndex = Math.Clamp(tintFrontWidthValue, 1, 16) - 1;
+        decalFrontWidthCombo.FontSize = 11; decalFrontWidthCombo.MinHeight = 28; decalFrontWidthCombo.Width = 66;
+        AutomationProperties.SetAutomationId(decalFrontWidthCombo, "VividNotePicker.Decal.FrontWidth");
+        ToolTip.SetTip(decalFrontWidthCombo, "染色 Note 起始端宽度（1/4 轨单位，4=1 轨）；选中染色 Note 时或鬼影预览时也可用 Ctrl+Q+滚轮调整前宽度。");
+        tintWidthRow.Children.Add(decalFrontWidthCombo);
+        tintWidthRow.Children.Add(new TextBlock
+        {
+            Text = "后宽", FontSize = 10, Foreground = new SolidColorBrush(Color.Parse("#D7DDE2")),
+            VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 4, 0)
+        });
+        decalBackWidthCombo.ItemsSource = QuarterWidthNumbers;
+        decalBackWidthCombo.SelectedIndex = Math.Clamp(tintBackWidthValue, 1, 16) - 1;
+        decalBackWidthCombo.FontSize = 11; decalBackWidthCombo.MinHeight = 28; decalBackWidthCombo.Width = 66;
+        AutomationProperties.SetAutomationId(decalBackWidthCombo, "VividNotePicker.Decal.BackWidth");
+        ToolTip.SetTip(decalBackWidthCombo, "染色 Note 结束端宽度（1/4 轨单位，4=1 轨）；选中染色 Note 时或鬼影预览时也可用 Ctrl+W+滚轮调整后宽度。");
+        tintWidthRow.Children.Add(decalBackWidthCombo);
+        tintWidthRow.Children.Add(new TextBlock
+        {
+            Text = "Ctrl+Q/W+滚轮调前/后宽", FontSize = 10,
+            Foreground = new SolidColorBrush(Color.Parse("#9AA4AA")), VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(8, 0, 0, 0)
+        });
+        decalOptionsPanel.Children.Add(tintWidthRow);
+        decalFrontWidthCombo.SelectionChanged += (_, _) =>
+        {
+            if (syncing) return;
+            var index = decalFrontWidthCombo.SelectedIndex;
+            if (index < 0 || index > 15) return;
+            tintFrontWidthValue = index + 1;
+            DecalWidthPairRequested?.Invoke(tintFrontWidthValue, tintBackWidthValue);
+        };
+        decalBackWidthCombo.SelectionChanged += (_, _) =>
+        {
+            if (syncing) return;
+            var index = decalBackWidthCombo.SelectedIndex;
+            if (index < 0 || index > 15) return;
+            tintBackWidthValue = index + 1;
+            DecalWidthPairRequested?.Invoke(tintFrontWidthValue, tintBackWidthValue);
         };
 
         exLabelBox = new CheckBox { Content = "显示 EX 标识", FontSize = 11 };
@@ -2369,7 +2727,25 @@ public sealed partial class VividNotePalette : UserControl
         RefreshTabs();
         NormalizeState();
         kindMemory[style.Kind] = style;
+        vividVariantApplier = flavor4K =>
+        {
+            // 官方 4KSP(MAV) 只保留官方兼容音符；扩展类型与整个轨道类面板只在 风味4K 显示。
+            foreach (var flavorKind in new[] { 10, 11, 12, 13, 30, 31, 50 })
+                if (kindButtons.TryGetValue(flavorKind, out var flavorButton))
+                    flavorButton.IsVisible = flavor4K;
+            trackTabButton.IsVisible = flavor4K;
+            if (!flavor4K && activeTab == 2)
+            {
+                activeTab = 0;
+                RefreshTabs();
+            }
+            if (!flavor4K && style.Kind is 10 or 11 or 12 or 13 or 30 or 31 or 50)
+                SetSelectedStyle(VividNoteStyle.Default);
+        };
     }
+
+    private Action<bool>? vividVariantApplier;
+    public void SetVividVariant(bool flavor4K) => vividVariantApplier?.Invoke(flavor4K);
 
     public void SetCanConvert(bool canConvert) => convertButton.IsEnabled = canConvert;
 
@@ -2407,8 +2783,8 @@ public sealed partial class VividNotePalette : UserControl
             ShowOobStatus("请先勾选「启用超界放置」，再选择位置并填写拍数范围添加超界段。", true);
             return;
         }
-        if (!VividBeatPoint.TryParse(oobStartBox.Text, out var start, out var startText) ||
-            !VividBeatPoint.TryParse(oobEndBox.Text, out var end, out var endText))
+        if (!VividBeatPoint.TryParseDisplay(oobStartBox.Text, out var start, out var startText) ||
+            !VividBeatPoint.TryParseDisplay(oobEndBox.Text, out var end, out var endText))
         {
             ShowOobStatus("拍数格式应为「拍数」或「拍数,分数」，例如 234、234,1/2 或 234.5；数字无效时不会添加。", true);
             return;
@@ -2470,10 +2846,10 @@ public sealed partial class VividNotePalette : UserControl
         if (duration <= 1e-9) return;
         var next = Math.Max(1.0 / 1920.0, duration * factor);
         track.EndBeat = track.StartBeat + next;
-        track.EndPoint = VividBeatPoint.Format(track.EndBeat);
+        track.EndPoint = VividBeatPoint.FormatDisplay(track.EndBeat);
         RebuildOobTrackEditor();
         NotifyOobTracksChanged();
-        ShowOobStatus($"超界段 #{index + 1} 已调整为 {VividBeatPoint.Format(track, false)} → {VividBeatPoint.Format(track, true)} 拍（倍率 {factor:0.##}）", false);
+        ShowOobStatus($"超界段 #{index + 1} 已调整为 {VividBeatPoint.FormatDisplay(track, false)} → {VividBeatPoint.FormatDisplay(track, true)} 拍（倍率 {factor:0.##}）", false);
     }
 
     private void RebuildOobTrackEditor()
@@ -2528,12 +2904,12 @@ public sealed partial class VividNotePalette : UserControl
             };
             var startBox = new TextBox
             {
-                Text = VividBeatPoint.Format(track, end: false),
+                Text = VividBeatPoint.FormatDisplay(track, end: false),
                 FontSize = 12, MinHeight = 32, PlaceholderText = "起点拍 如 234,1/2", HorizontalAlignment = HorizontalAlignment.Stretch
             };
             var endBox = new TextBox
             {
-                Text = VividBeatPoint.Format(track, end: true),
+                Text = VividBeatPoint.FormatDisplay(track, end: true),
                 FontSize = 12, MinHeight = 32, PlaceholderText = "终点拍 如 234.5", HorizontalAlignment = HorizontalAlignment.Stretch
             };
             AutomationProperties.SetAutomationId(startBox, $"VividNotePicker.Oob.Track{capturedIndex}.Start");
@@ -2542,8 +2918,8 @@ public sealed partial class VividNotePalette : UserControl
             {
                 if (syncingExperiments || capturedIndex >= oobTrackEditor.Count) return;
                 var target = oobTrackEditor[capturedIndex];
-                if (!VividBeatPoint.TryParse(startBox.Text, out var s, out var startText) ||
-                    !VividBeatPoint.TryParse(endBox.Text, out var e, out var endText))
+                if (!VividBeatPoint.TryParseDisplay(startBox.Text, out var s, out var startText) ||
+                    !VividBeatPoint.TryParseDisplay(endBox.Text, out var e, out var endText))
                 {
                     startBox.Text = VividBeatPoint.Format(target, end: false);
                     endBox.Text = VividBeatPoint.Format(target, end: true);
@@ -2677,12 +3053,17 @@ public sealed partial class VividNotePalette : UserControl
 
     public void SetExperimentSettings(bool oobEnabled, bool wideEnabled, int keyCount,
         int viewDistancePercent = 0, bool legacyScaleViewDistance = false, bool editorScrollEffectsEnabled = false,
-        bool subColumnPlacementEnabled = false, bool subColumnStretchEnabled = false)
+        bool subColumnPlacementEnabled = false, bool subColumnStretchEnabled = false, bool hideOobLabels = false,
+        bool hideVerticalGuides = false, bool showNotesAboveMask = true, bool laneDetach = false)
     {
         syncingExperiments = true;
         try
         {
             oobPlacementBox.IsChecked = oobEnabled;
+            laneDetachBox.IsChecked = laneDetach;
+            hideOobLabelsBox.IsChecked = hideOobLabels;
+            hideVerticalGuidesBox.IsChecked = hideVerticalGuides;
+            notesAboveMaskBox.IsChecked = showNotesAboveMask;
             wideKeyBox.IsChecked = wideEnabled;
             wideKeyCombo.SelectedIndex = Math.Clamp(keyCount, 1, 20) - 1;
             wideKeyCombo.IsEnabled = wideEnabled;
@@ -2709,12 +3090,42 @@ public sealed partial class VividNotePalette : UserControl
     public void SetTrackDecalWidth(int width)
     {
         width = Math.Clamp(width, 1, 16);
+        var changed = decalWidthValue != width;
         decalWidthValue = width;
         var index = width - 1;
-        if (decalWidthCombo.SelectedIndex == index) return;
         var wasSyncing = syncing;
         syncing = true;
-        try { decalWidthCombo.SelectedIndex = index; }
+        try
+        {
+            if (changed)
+            {
+                tintFrontWidthValue = width;
+                tintBackWidthValue = width;
+            }
+            if (decalWidthCombo.SelectedIndex != index) decalWidthCombo.SelectedIndex = index;
+            SyncTintWidthCombos();
+        }
+        finally { syncing = wasSyncing; }
+    }
+
+    public void SetTintWidths(int front, int back)
+    {
+        tintFrontWidthValue = Math.Clamp(front, 1, 16);
+        tintBackWidthValue = Math.Clamp(back, 1, 16);
+        SyncTintWidthCombos();
+    }
+
+    private void SyncTintWidthCombos()
+    {
+        var wasSyncing = syncing;
+        syncing = true;
+        try
+        {
+            var frontIndex = Math.Clamp(tintFrontWidthValue, 1, 16) - 1;
+            var backIndex = Math.Clamp(tintBackWidthValue, 1, 16) - 1;
+            if (decalFrontWidthCombo.SelectedIndex != frontIndex) decalFrontWidthCombo.SelectedIndex = frontIndex;
+            if (decalBackWidthCombo.SelectedIndex != backIndex) decalBackWidthCombo.SelectedIndex = backIndex;
+        }
         finally { syncing = wasSyncing; }
     }
 
@@ -2889,7 +3300,7 @@ public sealed partial class VividNotePalette : UserControl
                 Opacity = style.Opacity,
                 Direction = kind is 13 or 30 or 31 ? style.Direction : 0,
                 Angle = kind == 10 ? style.Angle : 0,
-                Curve = kind == 10 ? style.Curve : 0,
+                Curve = kind is 10 or 30 or 31 ? style.Curve : 0,
                 FlickGlobalColor = kind == 13 && style.FlickGlobalColor,
                 ShowExLabel = kind == 9 ? style.ShowExLabel : true,
                 BgNode = kind == 10 ? style.BgNode : 0,
@@ -2897,6 +3308,9 @@ public sealed partial class VividNotePalette : UserControl
                 BgWidth = kind == 10 ? style.BgWidth : 0.25,
                 BgBeforeCurve = kind == 10 ? style.BgBeforeCurve : 0,
                 BgAfterCurve = kind == 10 ? style.BgAfterCurve : 0,
+                BgWaveDensity = style.BgWaveDensity,
+                BgAmpBefore = style.BgAmpBefore,
+                BgAmpAfter = style.BgAmpAfter,
                 BgFreeBounds = kind == 10 && style.BgFreeBounds,
                 BgFreePlacement = kind == 10 && style.BgFreePlacement
             };
@@ -3093,6 +3507,8 @@ public sealed partial class VividNotePalette : UserControl
             colorRow.IsVisible = style.Kind is not (20 or 21 or 22 or 23 or 30);
             singleOptionRow.IsVisible = style.Kind == 0;
             backgroundPanel.IsVisible = style.Kind == 10;
+            scriptPanel.IsVisible = style.Kind == 50;
+            scriptBox.Text = style.Kind == 50 ? style.ScriptEffect ?? "" : "";
             flickPanel.IsVisible = style.Kind == 13;
             maskShapePanel.IsVisible = style.Kind is 30 or 31;
             decalOptionsPanel.IsVisible = style.Kind is 30 or 31;
@@ -3100,20 +3516,24 @@ public sealed partial class VividNotePalette : UserControl
             decalMuteSoundBox.IsChecked = style.PlaySound;
             if (decalWidthCombo.SelectedIndex != Math.Clamp(decalWidthValue, 1, 16) - 1)
                 decalWidthCombo.SelectedIndex = Math.Clamp(decalWidthValue, 1, 16) - 1;
+            SyncTintWidthCombos();
             exLabelBox.IsChecked = style.ShowExLabel;
             flickGlobalBox.IsChecked = style.FlickGlobalColor;
             bgFreeBox.IsChecked = style.BgFreeBounds;
             bgFreePlacementBox.IsChecked = style.BgFreePlacement;
             bgCenterSlider.Value = style.BgCenterX * 100;
             bgWidthSlider.Value = style.BgWidth * 100;
+            bgDensitySlider.Value = Math.Clamp(style.BgWaveDensity, bgDensitySlider.Minimum, bgDensitySlider.Maximum);
+            bgAmpBeforeSlider.Value = Math.Clamp(style.BgAmpBefore * 100, bgAmpBeforeSlider.Minimum, bgAmpBeforeSlider.Maximum);
+            bgAmpAfterSlider.Value = Math.Clamp(style.BgAmpAfter * 100, bgAmpAfterSlider.Minimum, bgAmpAfterSlider.Maximum);
             if (!bgCenterInput.IsFocused)
                 bgCenterInput.Text = (style.BgCenterX * 100).ToString("0.###", CultureInfo.InvariantCulture);
             if (!bgWidthInput.IsFocused)
                 bgWidthInput.Text = (style.BgWidth * 100).ToString("0.###", CultureInfo.InvariantCulture);
             if (!overallWidthBox.IsFocused)
                 overallWidthBox.Text = OverallWidthForStyle(style).ToString(CultureInfo.InvariantCulture);
-            var curveName = VividCurveNames[Math.Clamp(style.BgAfterCurve, 0, VividCurveNames.Length - 1)];
-            bgCurveButton.Content = $"{curveName} ▾";
+            if (bgCurveCombo.SelectedIndex != Math.Clamp(style.BgAfterCurve, 0, VividCurveNames.Length - 1))
+                bgCurveCombo.SelectedIndex = Math.Clamp(style.BgAfterCurve, 0, VividCurveNames.Length - 1);
             bgNodeInfo.Text = $"节点 #{style.BgNode + 1}：中心X {style.BgCenterX * 100:0.#}% · 宽度 {style.BgWidth * 100:0.#}% · 下一段曲线 {(style.BgAfterCurve >= 0 && style.BgAfterCurve < VividCurveNames.Length ? VividCurveNames[style.BgAfterCurve] : "B")}";
             bgNodeButtons[0].Content = $"◀ 节点 #{style.BgNode + 1}";
             bgNodeButtons[1].Content = $"节点 #{style.BgNode + 1} ▶";
@@ -3132,6 +3552,12 @@ public sealed partial class VividNotePalette : UserControl
             }
             for (var i = 0; i < maskShapeButtons.Length; i++)
                 ApplyChosen(maskShapeButtons[i], style.Kind is 30 or 31 && style.Direction == i);
+            for (var i = 0; i < maskCurveButtons.Length; i++)
+            {
+                if (maskCurveButtons[i] != null)
+                    ApplyChosen(maskCurveButtons[i], style.Kind is 30 or 31 &&
+                                                   (int)Math.Round(Math.Clamp(style.Curve, 0, 8)) == i);
+            }
             foreach (var (kind, button) in kindButtons)
                 ApplyChosen(button, style.Kind == kind);
             for (var i = 0; i < UsablePresets.Length && i < usableButtons.Count; i++)

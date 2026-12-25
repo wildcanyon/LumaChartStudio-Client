@@ -332,6 +332,24 @@ public sealed class MainWindowViewModel
         return result;
     }
 
+    public async Task<MorpheusExportResult> ExportMorpheusSongAsync(
+        Guid tabId,
+        string libraryRoot,
+        CancellationToken cancellationToken = default)
+    {
+        var result = await workspace.ExportMorpheusSongAsync(
+            tabId,
+            libraryRoot,
+            cancellationToken);
+        Status = AvaloniaLocalizationCatalog.Format(
+            "已导出到 MorpheusStudio 曲库 · {0} · {1} 轨 · {2:N0} 音符",
+            result.Title,
+            result.PlayfieldTrackCount,
+            result.ExportedNoteCount);
+        RaiseStateChanged();
+        return result;
+    }
+
     public async Task CreateAsync(string? title = null, string? creator = null, int keyCount = 4)
     {
         var documentTitle = string.IsNullOrWhiteSpace(title) ? "Untitled" : title.Trim();

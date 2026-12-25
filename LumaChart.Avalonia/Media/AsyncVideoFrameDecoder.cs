@@ -32,9 +32,12 @@ internal sealed class AsyncVideoFrameDecoder : IDisposable
     public int Height { get; private set; }
     public double DurationMs { get; private set; }
 
-    public AsyncVideoFrameDecoder(string path)
+    private readonly int previewMaxWidth;
+
+    public AsyncVideoFrameDecoder(string path, int previewMaxWidth = 480)
     {
         this.path = path;
+        this.previewMaxWidth = Math.Clamp(previewMaxWidth, 160, 1920);
         thread = new Thread(Worker) { IsBackground = true, Name = "LumaVideoFrameDecoder" };
         thread.SetApartmentState(ApartmentState.MTA);
         thread.Start();
@@ -117,12 +120,11 @@ internal sealed class AsyncVideoFrameDecoder : IDisposable
                         continue;
                     }
                     var ok = source.TryDecodeBgra(target, out var pixels, out var w, out var h);
-                    if (ok && w > PreviewMaxWidth)
+                    if (ok && w > previewMaxWidth)
                     {
-                        // Keep the alignment preview light: reuse a small ring of
-                        // downscaled buffers so playback doesn't allocate an 8MB
-                        // frame every tick (GC stutter).
-                        pixels = DownscalePooled(pixels, w, h, PreviewMaxWidth, out w, out h);
+                        // Keep the preview light: reuse a small ring of downscaled
+                        // buffers so playback doesn't allocate an 8MB frame every tick.
+                        pixels = DownscalePooled(pixels, w, h, previewMaxWidth, out w, out h);
                     }
                     lock (gate)
                     {
@@ -157,8 +159,6 @@ internal sealed class AsyncVideoFrameDecoder : IDisposable
             }
         }
     }
-
-    private const int PreviewMaxWidth = 480;
 
     private byte[] DownscalePooled(byte[] source, int sourceWidth, int sourceHeight, int maxWidth, out int width, out int height)
     {

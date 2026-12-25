@@ -54,7 +54,8 @@ public static class NoteMirrorEditingService
         // comparison alone would skip Flick flips and shape mirrors.
         if (note.RmKind.HasValue || note.UnknownData?["luma_rm"] is JsonObject)
             return true;
-        if (note.VividBackground) return true;
+        if (note.VividBackground || note.VividType == 40) return true;
+        if (double.IsFinite(note.FreeX) && Math.Abs(note.FreeX - 0.5) > 1e-9) return true;
         // Mask/tint shapes and left/right flick arrows must flip even when the
         // mirrored lane happens to be the same column (e.g. even-width layouts).
         if (note.VividType is 30 or 31) return true;
@@ -79,6 +80,8 @@ public static class NoteMirrorEditingService
     {
         var sourceColumn = note.IsDraft ? note.DraftColumn : note.Lane;
         var targetColumn = keyCount - VividWidth(note) - sourceColumn;
+        // 取消定轨 notes keep an arbitrary center; flip that directly.
+        if (double.IsFinite(note.FreeX)) note.FreeX = 1.0 - note.FreeX;
 
         // Mirror the RM geometry around the track centre before changing the
         // key lane: Flick direction flips, slide points and Flick X mirror.
@@ -98,7 +101,7 @@ public static class NoteMirrorEditingService
         // converting back to RM restores the mirrored Flick/polyline.
         if (note.UnknownData?["luma_rm"] is JsonObject backup)
             MirrorRmBackup(backup);
-        if (note.VividBackground || note.VividType == 20)
+        if (note.VividBackground || note.VividType is 20 or 40)
         {
             if (note.BgNodes is { Count: > 0 } bgNodes)
             {
@@ -107,6 +110,10 @@ public static class NoteMirrorEditingService
             }
             if (double.IsFinite(note.BgStartX)) note.BgStartX = 1.0 - note.BgStartX;
             if (double.IsFinite(note.BgEndX)) note.BgEndX = 1.0 - note.BgEndX;
+            // Background decorations and multimedia/store-free shapes already
+            // mirrored every node around the track centre; running the generic
+            // lane mirror afterwards shifted their storage Lane inconsistently.
+            if (note.VividType is 10 or 40) return;
         }
         if (note.VividType == 20)
         {

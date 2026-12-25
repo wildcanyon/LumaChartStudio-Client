@@ -22,8 +22,11 @@ public static class WindowsProEditorCommand
         ProEditorColumnRange allowedColumns,
         BasicBeatPlacementPolicy placementPolicy,
         int group = 0,
-        VividNoteStyle vividStyle = default) =>
-        Place(session, workspaceColumn, beat, null, allowedColumns, placementPolicy, group, RmNoteKind.Tap, vividStyle: vividStyle);
+        VividNoteStyle vividStyle = default,
+        int vividSubColumn = -1,
+        int vividSubWidth = 0) =>
+        Place(session, workspaceColumn, beat, null, allowedColumns, placementPolicy, group, RmNoteKind.Tap,
+            vividStyle: vividStyle, vividSubColumn: vividSubColumn, vividSubWidth: vividSubWidth);
 
     public static Guid? PlaceRmFlick(
         EditorSession session,
@@ -65,7 +68,9 @@ public static class WindowsProEditorCommand
         ProEditorColumnRange allowedColumns,
         BasicBeatPlacementPolicy placementPolicy,
         int group = 0,
-        VividNoteStyle vividStyle = default)
+        VividNoteStyle vividStyle = default,
+        int vividSubColumn = -1,
+        int vividSubWidth = 0)
     {
         ArgumentNullException.ThrowIfNull(session);
         var start = ResolveBeat(session, firstBeat, placementPolicy);
@@ -84,7 +89,9 @@ public static class WindowsProEditorCommand
             BasicBeatPlacementPolicy.PreserveAuthoredBeat,
             group,
             RmNoteKind.Slide,
-            vividStyle: vividStyle);
+            vividStyle: vividStyle,
+            vividSubColumn: vividSubColumn,
+            vividSubWidth: vividSubWidth);
     }
 
     public static int MoveSelection(
@@ -170,7 +177,7 @@ public static class WindowsProEditorCommand
                     note.BgStartX = bgNodes.OrderBy(n => n.Beat).First().X;
                     note.BgEndX = bgNodes.OrderBy(n => n.Beat).Last().X;
                 }
-                else if (columnDelta != 0 && note.BgFreeBounds)
+                else if (columnDelta != 0 && (note.BgFreeBounds || note.VividType == 40))
                 {
                     if (double.IsFinite(note.BgStartX)) note.BgStartX += freeXShift;
                     if (double.IsFinite(note.BgEndX)) note.BgEndX += freeXShift;
@@ -208,7 +215,9 @@ public static class WindowsProEditorCommand
         int group,
         RmNoteKind? requestedRmKind = null,
         int rmFlickUnits = 1,
-        VividNoteStyle vividStyle = default)
+        VividNoteStyle vividStyle = default,
+        int vividSubColumn = -1,
+        int vividSubWidth = 0)
     {
         ArgumentNullException.ThrowIfNull(session);
         EnsureEditable(session, "放置");
@@ -234,6 +243,11 @@ public static class WindowsProEditorCommand
                 if (style.Kind is not (2 or 10 or 11 or 30 or 31))
                     style = new VividNoteStyle(1, false, false, true);
             }
+            else if (style.Kind == 50)
+            {
+                // Script effect default span: one bar (4 beats) so 时间/曲线/恢复 are visible.
+                end = BeatPosition.FromDouble(start.Value + 4);
+            }
             else if (style.Kind is 2 or 10 or 11)
             {
                 end = BasicChartEditingService.ApplyRelativeMove(
@@ -250,27 +264,40 @@ public static class WindowsProEditorCommand
         bool duplicateAtPlacement;
         if (session.Document.IsVivid4Ksp && vividResolved is { } vividPlace)
         {
+            var candidateSubColumn = vividSubColumn is >= 0 and <= 3 ? vividSubColumn : 0;
+            var candidateWidthQ = vividSubWidth > 0
+                ? Math.Clamp(vividSubWidth, 1, 16)
+                : Math.Clamp(vividPlace.Width, 1, 4) * 4;
+            int ExistingSubColumn(ChartNote note) => note.VividSubColumn is >= 0 and <= 3 ? note.VividSubColumn : 0;
+            int ExistingWidthQ(ChartNote note) => note.VividSubWidth > 0
+                ? Math.Clamp(note.VividSubWidth, 1, 16)
+                : Math.Clamp(note.VividWidth <= 0 ? 1 : note.VividWidth, 1, 4) * 4;
             if (vividPlace.Kind is 30 or 31)
             {
                 // Track masks/tints are overlays: they may sit on top of playable
-                // notes. Only an identical decal (same kind, cell, range and
-                // shape) is treated as a duplicate.
+                // notes. Only an identical decal (same kind, cell, range, slots,
+                // width and shape) is treated as a duplicate.
                 duplicateAtPlacement = session.Document.Notes.Any(note =>
                     !note.IsDraft && note.VividType == vividPlace.Kind &&
                     ProEditorWorkspaceGeometry.GetColumn(note) == workspaceColumn &&
                     note.Beat == start &&
                     Nullable.Equals(note.EndBeat, end) &&
+                    ExistingSubColumn(note) == candidateSubColumn &&
+                    ExistingWidthQ(note) == candidateWidthQ &&
                     note.VividDirection == vividPlace.Direction);
             }
             else
             {
+                // 16K sub-column / width are part of identity: adjacent keys in
+                // the same lane do not block each other. OOB columns included.
                 duplicateAtPlacement = session.Document.Notes.Any(note =>
                     !note.IsDraft && !note.VividBackground &&
                     note.VividType is not (30 or 31) &&
                     ProEditorWorkspaceGeometry.GetColumn(note) == workspaceColumn &&
                     note.Beat == start &&
                     Nullable.Equals(note.EndBeat, end) &&
-                    Math.Clamp(note.VividWidth <= 0 ? 1 : note.VividWidth, 1, 4) == vividPlace.Width &&
+                    ExistingSubColumn(note) == candidateSubColumn &&
+                    ExistingWidthQ(note) == candidateWidthQ &&
                     vividPlace.Kind != 10);
             }
         }
@@ -330,6 +357,7 @@ public static class WindowsProEditorCommand
                 note.VividStrict = style.Strict;
                 note.VividMine = style.Mine;
                 note.VividColor = style.Color;
+                note.VividScriptEffect = style.ScriptEffect ?? "";
                 note.VividSideColor = style.SideColor;
                 note.VividPlaySound = style.PlaySound;
                 note.VividOpacity = style.Opacity;
@@ -338,8 +366,9 @@ public static class WindowsProEditorCommand
                 note.VividCurve = style.Curve;
                 note.VividFlickGlobalColor = style.FlickGlobalColor;
                 note.VividShowExLabel = style.ShowExLabel;
-                note.VividAngle = 0;
-                note.VividCurve = 0;
+                note.VividNoOutline = style.NoOutline;
+                note.VividAngle = style.Kind is 10 or 30 or 31 or 40 ? style.Angle : 0;
+                note.VividCurve = style.Kind is 10 or 30 or 31 or 40 ? style.Curve : 0;
                 if (style.Kind == 10)
                 {
                     var fallbackCenter = (note.Lane + style.Width / 2.0) / 4.0;
@@ -349,7 +378,16 @@ public static class WindowsProEditorCommand
                     note.BgEndWidth = style.Width / 4.0;
                     note.BgCurveBefore = style.BgBeforeCurve;
                     note.BgCurveAfter = style.BgAfterCurve;
+                    note.BgWaveDensity = style.BgWaveDensity;
+                    note.BgAmpBefore = style.BgAmpBefore;
+                    note.BgAmpAfter = style.BgAmpAfter;
                     note.BgFreeBounds = style.BgFreeBounds;
+                }
+                if (style.Kind is 30 or 31 && style.Curve is >= 7 and <= 8)
+                {
+                    note.BgWaveDensity = style.BgWaveDensity;
+                    note.BgAmpBefore = style.BgAmpBefore;
+                    note.BgAmpAfter = style.BgAmpAfter;
                 }
             }
             document.Notes.Add(note);

@@ -37,6 +37,8 @@ public sealed class VideoAlignmentStrip : Control
     public Func<double, double>? BeatToMs { get; set; }
     public Func<double, double>? MsToBeat { get; set; }
     public event Action<double>? OffsetDragged;
+    /// <summary>Raised once when a drag finishes so callers commit one undoable edit instead of one per tick.</summary>
+    public event Action<double>? OffsetDragCompleted;
 
     public VideoAlignmentStrip()
     {
@@ -167,6 +169,7 @@ public sealed class VideoAlignmentStrip : Control
         if (!dragging) return;
         dragging = false;
         e.Pointer.Capture(null);
+        OffsetDragCompleted?.Invoke(OffsetMs);
         e.Handled = true;
     }
 }

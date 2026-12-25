@@ -13,7 +13,7 @@ public static class ChartAssetImportService
         [".wav", ".ogg", ".mp3", ".flac", ".m4a", ".aac"],
         StringComparer.OrdinalIgnoreCase);
     private static readonly HashSet<string> SupportedImageExtensions = new(
-        [".png", ".jpg", ".jpeg", ".webp", ".bmp"],
+        [".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"],
         StringComparer.OrdinalIgnoreCase);
     private static readonly HashSet<string> SupportedVideoExtensions = new(
         [".mp4", ".webm", ".mov", ".m4v", ".ogv"],

@@ -77,4 +77,33 @@ public static class VividBeatPoint
             return canonical;
         return Format(stored);
     }
+
+    /// <summary>
+    /// Timeline-visible beat text (1-based, matching the editor rail and the
+    /// SV/VSM start-beat display): "1" is stored beat 0, "234,1/2" is stored
+    /// beat 233.5. OOB track editor fields use this display form.
+    /// </summary>
+    public static bool TryParseDisplay(string? text, out double storedBeat, out string canonical)
+    {
+        storedBeat = 0;
+        canonical = string.Empty;
+        if (!TryParse(text, out var displayed, out _)) return false;
+        if (displayed < 1) return false;
+        storedBeat = displayed - 1;
+        canonical = FormatDisplay(storedBeat);
+        return true;
+    }
+
+    public static string FormatDisplay(double storedBeat) => Format(Math.Max(0, storedBeat) + 1);
+
+    public static string FormatDisplay(VividOobTrack track, bool end)
+    {
+        var point = end ? track.EndPoint : track.StartPoint;
+        var stored = end ? track.EndBeat : track.StartBeat;
+        if (!string.IsNullOrWhiteSpace(point) &&
+            TryParseDisplay(point, out var parsedBeat, out var canonical) &&
+            Math.Abs(parsedBeat - stored) <= 1e-6)
+            return canonical;
+        return FormatDisplay(stored);
+    }
 }

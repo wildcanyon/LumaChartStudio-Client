@@ -4,6 +4,7 @@
     <ProjectReference Include="..\LumaChart.RmFree.Core\LumaChart.RmFree.Core.csproj" />
     <ProjectReference Include="..\LumaChart.Core\LumaChart.Core.csproj" />
     <ProjectReference Include="..\LumaChart.Application\LumaChart.Application.csproj" />
+    <ProjectReference Include="..\LumaChart.Online\LumaChart.Online.csproj" />
   </ItemGroup>
 
   <PropertyGroup>
