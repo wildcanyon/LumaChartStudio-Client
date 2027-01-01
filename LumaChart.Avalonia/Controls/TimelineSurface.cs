@@ -217,6 +217,50 @@ public sealed class TimelineSurface : Control
     private static readonly IPen RmLeftArrowPen = new Pen(new SolidColorBrush(Color.Parse("#99E6F2FF")), 1.0, null, PenLineCap.Round, PenLineJoin.Round);
     private static readonly IPen RmRightChevronPen = new Pen(new SolidColorBrush(Color.Parse("#EEE2C4FF")), 1.9, null, PenLineCap.Round, PenLineJoin.Round);
     private static readonly IPen RmLeftChevronPen = new Pen(new SolidColorBrush(Color.Parse("#EEB5DCFF")), 1.9, null, PenLineCap.Round, PenLineJoin.Round);
+
+    // 0.2.7 RM 折线分组颜色（默认蓝 / 红）。只影响编辑器时间轴外观：色带、头尾
+    // 方块、节点与方向箭头统一使用该颜色；未分组的折线继续使用上面的绿色。
+    private sealed record RmSlideAccent(
+        IBrush Body, IBrush Head, IBrush Node, IBrush Arrow, IBrush DraftBody,
+        IBrush Edge, IPen EdgePen, IPen ArrowPen, IPen HandlePen, IBrush HandleFill, IBrush Highlight);
+    private static readonly RmSlideAccent RmBlueSlideAccent = BuildRmSlideAccent(RmFreeRules.SlideGroupBlue);
+    private static readonly RmSlideAccent RmRedSlideAccent = BuildRmSlideAccent(RmFreeRules.SlideGroupRed);
+
+    private static RmSlideAccent BuildRmSlideAccent(string hex)
+    {
+        var c = Color.Parse(hex);
+        static byte Mix(byte v, byte with, double t) => (byte)Math.Clamp(v + (with - v) * t, 0, 255);
+        Color Shade(double alpha, double lighten)
+        {
+            return Color.FromArgb(
+                (byte)Math.Clamp(alpha * 255, 0, 255),
+                Mix(c.R, 255, lighten), Mix(c.G, 255, lighten), Mix(c.B, 255, lighten));
+        }
+        var body = new SolidColorBrush(Shade(0.66, 0));
+        var head = new SolidColorBrush(Shade(0.88, 0.08));
+        var node = new SolidColorBrush(Shade(0.82, 0.16));
+        var arrow = new SolidColorBrush(Shade(0.94, 0.30));
+        var draftBody = new SolidColorBrush(Shade(0.38, 0.05));
+        var edge = new SolidColorBrush(Shade(0.88, 0.55));
+        var highlight = new SolidColorBrush(Shade(0.95, 0.75));
+        var handleFill = new SolidColorBrush(Shade(0.90, 0.10));
+        return new RmSlideAccent(
+            body, head, node, arrow, draftBody, edge,
+            new Pen(edge, 1.2, null, PenLineCap.Square, PenLineJoin.Miter),
+            new Pen(arrow, 0.9, null, PenLineCap.Flat, PenLineJoin.Miter),
+            new Pen(edge, 1.4, null, PenLineCap.Square, PenLineJoin.Miter),
+            handleFill, highlight);
+    }
+
+    private static RmSlideAccent? ResolveRmSlideAccent(string? colorHex)
+    {
+        if (string.IsNullOrWhiteSpace(colorHex)) return null;
+        var normalized = RmFreeRules.NormalizeSlideColor(colorHex);
+        if (string.Equals(normalized, RmFreeRules.SlideGroupBlue, StringComparison.OrdinalIgnoreCase)) return RmBlueSlideAccent;
+        if (string.Equals(normalized, RmFreeRules.SlideGroupRed, StringComparison.OrdinalIgnoreCase)) return RmRedSlideAccent;
+        return BuildRmSlideAccent(normalized);
+    }
+
     private const double HiddenHoldHeadBorderThickness = 3;
     private static readonly IPen HiddenHoldHeadPen = new Pen(
         new SolidColorBrush(Color.Parse("#FF9A86B8")),
@@ -663,11 +707,30 @@ public sealed class TimelineSurface : Control
     private BeatPosition rmSlideDraftLastBeat;
     private int rmSlideDraftLastX;
     private readonly List<(BeatPosition Beat, int X)> rmSlideDraftPoints = [];
+    // Snapshot of the waypoints when an existing polyline edit gesture opened.
+    // Replacing the tail's X (a same-beat horizontal move) keeps the point count
+    // unchanged, so "no edits" must compare geometry, not just the count.
+    private readonly List<(BeatPosition Beat, int X)> rmSlideDraftOriginalPoints = [];
+    // Draft-level Ctrl+Z / Ctrl+Y history while a RM polyline gesture is open (the
+    // draft is not part of the document yet, so document undo would do nothing).
+    private readonly List<RmSlideDraftSnapshot> rmSlideDraftUndoHistory = [];
+    private readonly List<RmSlideDraftSnapshot> rmSlideDraftRedoHistory = [];
+    private readonly record struct RmSlideDraftSnapshot(
+        List<(BeatPosition Beat, int X)> Points, BeatPosition LastBeat, int LastX);
     // Non-null while the polyline tool is extending an already placed slide.
     private Guid? rmSlideDraftEditingId;
     private int rmSlideDraftOriginalPointCount;
     private Point rmSlideHoverPoint;
     private bool rmSlideHoverValid;
+    // 0.2.7 折线外观 / Key 音开关 / 分组颜色。
+    private bool rmSlideThinStyle;
+    private bool rmSlideKeysoundHead = true;
+    private bool rmSlideKeysoundMiddle = true;
+    private bool rmSlideKeysoundTail = true;
+    private string? rmSlidePlacementColor;
+    private bool rmSlideGroupAddToGroup;
+    // 草稿在“放头”那一刻锁定颜色（null = 默认绿色），之后直到折线结束都不变。
+    private string? rmSlideDraftColor;
     // Two-click Flick placement: first click anchors position, then pointer /
     // arrow keys choose direction and lane distance before the second click.
     private bool rmFlickPending;
@@ -1874,6 +1937,44 @@ public sealed class TimelineSurface : Control
         InvalidateVisual();
     }
 
+    /// <summary>RM 折线“细线”外观：更细、方形端点 / 方角；默认关闭保持现有绿色造型。</summary>
+    public bool RmSlideThinStyle
+    {
+        get => rmSlideThinStyle;
+        set
+        {
+            if (rmSlideThinStyle == value) return;
+            rmSlideThinStyle = value;
+            InvalidateVisual();
+        }
+    }
+
+    /// <summary>放置 RM 折线时的 Key 音开关（可多选）：开头（折线起点）。</summary>
+    public bool RmSlideKeysoundHead { get => rmSlideKeysoundHead; set => rmSlideKeysoundHead = value; }
+    /// <summary>放置 RM 折线时的 Key 音开关（可多选）：折线节点。</summary>
+    public bool RmSlideKeysoundMiddle { get => rmSlideKeysoundMiddle; set => rmSlideKeysoundMiddle = value; }
+    /// <summary>放置 RM 折线时的 Key 音开关（可多选）：尾部（折线终点）。</summary>
+    public bool RmSlideKeysoundTail { get => rmSlideKeysoundTail; set => rmSlideKeysoundTail = value; }
+
+    /// <summary>
+    /// 新 RM 折线放置时使用的分组颜色（#RRGGBB）；null = 不分组（默认绿色外观）。
+    /// 颜色只在放下滑条头那一刻锁定进草稿，之后直到折线结束都不改变。
+    /// </summary>
+    public string? RmSlidePlacementColor
+    {
+        get => rmSlidePlacementColor;
+        set => rmSlidePlacementColor = string.IsNullOrWhiteSpace(value)
+            ? null
+            : RmFreeRules.NormalizeSlideColor(value);
+    }
+
+    /// <summary>放置新 RM 折线时是否同时把它加入当前放置分组（PlacementGroup）的 Note 分组。</summary>
+    public bool RmSlideGroupAddToGroup
+    {
+        get => rmSlideGroupAddToGroup;
+        set => rmSlideGroupAddToGroup = value;
+    }
+
     public void SetHideLongNoteBodies(bool enabled)
     {
         if (hideLongNoteBodies == enabled) return;
@@ -2346,25 +2447,10 @@ public sealed class TimelineSurface : Control
             context.FillRectangle(SurfaceBrush, new Rect(Bounds.Size));
             return;
         }
-        var eval = ActiveScriptEffect();
-        if (eval != null && IsScriptFilterEffect(eval.Script.Type) && eval.Envelope > 0.002)
-        {
-            // Real filter: draw the unfiltered scene, composite the colour-matrix
-            // filtered copy with envelope opacity, then redraw the HUD/badge.
-            RenderScene(context, eval, includeScriptOverlay: false);
-            var geometry = GetGeometry(session.Document.KeyCount);
-            DrawFilteredScriptLayer(context, geometry, eval);
-            DrawScriptFilterOverlays(context, geometry, eval);
-            // Keep the screenshot-region selector/HUD visible even while a real
-            // pixel-filter script is active.
-            if (recordingRangeSelecting) DrawRecordingRangeOverlay(context, geometry);
-            DrawCreatorHoverToolTip(context);
-            return;
-        }
-        RenderScene(context, eval, includeScriptOverlay: true);
+        RenderScene(context);
     }
 
-    private void RenderScene(DrawingContext context, ScriptEffectEval? scriptEval, bool includeScriptOverlay)
+    private void RenderScene(DrawingContext context)
     {
         var startedAt = Performance.BeginRender();
         var visited = 0;
@@ -2399,26 +2485,22 @@ public sealed class TimelineSurface : Control
                 maximumBeat,
                 visibleNotes,
                 includeDrafts: proEditorEnabled);
-            using (PushScriptEffectTransform(context, geometry, scriptEval))
+            DrawNotes(context, geometry, visibleNotes, draggingSelectionPass: false);
+            if (dragging)
             {
-                DrawNotes(context, geometry, visibleNotes, draggingSelectionPass: false);
-                if (dragging)
-                {
-                    // The document/index stays immutable throughout a drag. Query the
-                    // source range that maps into the viewport so a long edge-scroll
-                    // move remains visible without scanning the full selection.
-                    visited += noteIndex.Query(
-                        minimumStoredBeat - previewBeatMove.Delta,
-                        maximumBeat - previewBeatMove.Delta,
-                        previewNotes,
-                        includeDrafts: proEditorEnabled);
-                    DrawNotes(context, geometry, previewNotes, draggingSelectionPass: true);
-                }
+                // The document/index stays immutable throughout a drag. Query the
+                // source range that maps into the viewport so a long edge-scroll
+                // move remains visible without scanning the full selection.
+                visited += noteIndex.Query(
+                    minimumStoredBeat - previewBeatMove.Delta,
+                    maximumBeat - previewBeatMove.Delta,
+                    previewNotes,
+                    includeDrafts: proEditorEnabled);
+                DrawNotes(context, geometry, previewNotes, draggingSelectionPass: true);
             }
             // Optional layering: when disabled, mask/tint decals are drawn again
             // AFTER Notes so mask Notes cover other Notes.
             if (!showNotesAboveMask) DrawVividTrackDecals(context, geometry);
-            if (includeScriptOverlay) DrawScriptFilterOverlays(context, geometry, scriptEval);
             DrawHoldTailResizePreview(context, geometry);
             DrawVividBackgroundHandles(context, geometry);
             DrawVividBackgroundDragPreview(context, geometry);
@@ -2434,6 +2516,7 @@ public sealed class TimelineSurface : Control
             DrawAnnotationCards(context, geometry);
             DrawTiming(context, geometry, minimumBeat, maximumBeat);
             DrawVsmEffectMarkers(context, geometry, minimumBeat, maximumBeat);
+            DrawEventTracks(context, geometry);
         using (context.PushOpacity(judgementLineOpacity))
         {
             context.DrawLine(
@@ -2443,12 +2526,9 @@ public sealed class TimelineSurface : Control
         }
             if (marqueeSelecting)
                 context.DrawRectangle(MarqueeFillBrush, MarqueePen, marqueeRect);
-            if (includeScriptOverlay)
-            {
-                DrawEditorVsmOverlay(context, geometry);
-                DrawRecordingRangeOverlay(context, geometry);
-                DrawCreatorHoverToolTip(context);
-            }
+            DrawEditorVsmOverlay(context, geometry);
+            DrawRecordingRangeOverlay(context, geometry);
+            DrawCreatorHoverToolTip(context);
         }
         finally
         {
@@ -2529,6 +2609,21 @@ public sealed class TimelineSurface : Control
         var rightPressed = pointerPoint.Properties.IsRightButtonPressed;
         sdvxHoverPoint = eventArgs.GetPosition(this);
         sdvxHoverValid = true;
+        {
+            var eventPoint = eventArgs.GetPosition(this);
+            if (session.Document.IsVivid4Ksp && session.Document.Vivid != null &&
+                TryHitEventRail(GetGeometry(session.Document.KeyCount), eventPoint, out var eventSlot, out var eventBeat))
+            {
+                HandleEventRailPointer(eventArgs, eventSlot, eventBeat);
+                eventArgs.Handled = true;
+                return;
+            }
+            if (selectedEventId != null)
+            {
+                selectedEventId = null;
+                InvalidateVisual();
+            }
+        }
         if (quickDecorationActive)
         {
             quickDecorationPointer = eventArgs.GetPosition(this);
@@ -3342,6 +3437,13 @@ public sealed class TimelineSurface : Control
             }
             return;
         }
+        if (eventDrafting)
+        {
+            eventDraftCurrentBeat = Math.Max(0, PointerToNoteBeat(eventArgs.GetPosition(this).Y).Value);
+            InvalidateVisual();
+            eventArgs.Handled = true;
+            return;
+        }
         sdvxHoverPoint = eventArgs.GetPosition(this);
         sdvxHoverValid = true;
         if (quickDecorationActive)
@@ -3486,8 +3588,7 @@ public sealed class TimelineSurface : Control
         if (rmSlideDrafting)
         {
             rmSlideHoverPoint = eventArgs.GetPosition(this);
-            rmSlideHoverValid = WorkspaceColumnAtX(rmSlideHoverPoint.X, GetGeometry(session.Document.KeyCount))
-                is var hoverLane && hoverLane >= 0 && hoverLane < session.Document.KeyCount;
+            rmSlideHoverValid = TryResolveRmSlideX(rmSlideHoverPoint, GetGeometry(session.Document.KeyCount), out _);
             eventArgs.Handled = true;
             InvalidateVisual();
             return;
@@ -3713,6 +3814,18 @@ public sealed class TimelineSurface : Control
                 }
                 InvalidateVisual();
             }
+            eventArgs.Handled = true;
+            return;
+        }
+        if (eventDrafting)
+        {
+            FinishEventDraft();
+            eventArgs.Handled = true;
+            return;
+        }
+        if (eventDrafting)
+        {
+            FinishEventDraft();
             eventArgs.Handled = true;
             return;
         }
@@ -4169,6 +4282,18 @@ public sealed class TimelineSurface : Control
     {
         base.OnKeyDown(eventArgs);
         if (session == null) return;
+        if (eventDrafting && eventArgs.Key == Key.Escape)
+        {
+            CancelEventDraft();
+            eventArgs.Handled = true;
+            return;
+        }
+        if (eventDrafting && eventArgs.Key == Key.Escape)
+        {
+            CancelEventDraft();
+            eventArgs.Handled = true;
+            return;
+        }
         if (eventArgs.KeyModifiers.HasFlag(KeyModifiers.Control))
         {
             if (eventArgs.Key == Key.Q) ctrlQWidthHeld = true;
@@ -4337,11 +4462,13 @@ public sealed class TimelineSurface : Control
         }
         if (!ReferenceEquals(sender, session)) return;
 
-        // An external/remote document change invalidates an uncommitted RM
-        // polyline draft just like other live previews. A local commit clears
-        // the draft before raising its own session mutation.
-        if (rmSlideDrafting) CancelRmSlideDraft(announce: false);
-        if (rmFlickPending) CancelRmFlickPending(announce: false);
+        // Online room sync applies the other player's commits through
+        // ApplyRemoteMutation → Changed. A pending (double-click / Enter to
+        // confirm) placement — RM polyline draft, flick anchor, SDVX arc chain —
+        // belongs to the local gesture and must survive those remote changes;
+        // cancelling it here made the draft vanish whenever someone else placed
+        // a note. Drafts are committed by id at finish (missing targets are
+        // reported there) and are still cancelled on tab switch / tool switch / Esc.
         if (rmSelectedWaypointIndex >= 0 && !IsRmWaypointSelectionAvailable())
             ClearRmWaypointSelection(announce: false);
         indexedChangeSerial = long.MinValue;
@@ -4809,7 +4936,7 @@ public sealed class TimelineSurface : Control
             var previousX = index == 0 ? headX : points[index - 1].X;
             if (points[index].X == previousX) continue;
             var x = RmXToPixel(points[index].X, geometry);
-            var y = NoteYAtBeat(RmBeatBridge.ToBeatPosition(points[index].Beat), geometry);
+            var y = RmSlideYAtBeat(RmBeatBridge.ToBeatPosition(points[index].Beat), geometry);
             var distance = Math.Sqrt((point.X - x) * (point.X - x) + (point.Y - y) * (point.Y - y));
             if (distance >= bestDistance) continue;
             best = index;
@@ -4927,6 +5054,87 @@ public sealed class TimelineSurface : Control
         InvalidateVisual();
     }
 
+    /// <summary>折线超界: RM polylines may leave the 0..255 track on this chart.</summary>
+    private bool RmSlideOutOfBounds =>
+        session?.Document is { IsRmFree: true } document && document.Metadata.RmSlideOutOfBoundsEnabled;
+
+    /// <summary>
+    /// RM polyline X for a pointer position. Inside the track this snaps to the
+    /// lane centres like before. With 折线超界 enabled, pointer positions one
+    /// track's worth of lanes outside the track resolve to extended lane centres
+    /// whose RM X lies in [SlideOobMinX, SlideOobMaxX] (MalodyV reads/autoplays
+    /// these values).
+    /// </summary>
+    private bool TryResolveRmSlideX(Point point, TimelineGeometry geometry, out int rmX)
+    {
+        rmX = 0;
+        if (session == null) return false;
+        var keyCount = Math.Clamp(session.Document.KeyCount, 1, 20);
+        var x = PerspectiveUnscaleX(point.X, point.Y, geometry);
+        if (x < 0 || x > Bounds.Width) return false;
+        var column = (int)Math.Floor((x - geometry.TrackLeft) / Math.Max(1, geometry.LaneWidth));
+        return RmFreeRules.TrySlideXForColumn(keyCount, column, RmSlideOutOfBounds, out rmX);
+    }
+
+    private RmSlideDraftSnapshot CaptureRmSlideDraftSnapshot() =>
+        new([.. rmSlideDraftPoints], rmSlideDraftLastBeat, rmSlideDraftLastX);
+
+    private void PushRmSlideDraftUndoSnapshot(RmSlideDraftSnapshot snapshot)
+    {
+        rmSlideDraftUndoHistory.Add(snapshot);
+        if (rmSlideDraftUndoHistory.Count > 200) rmSlideDraftUndoHistory.RemoveAt(0);
+        rmSlideDraftRedoHistory.Clear();
+    }
+
+    private void RestoreRmSlideDraftSnapshot(RmSlideDraftSnapshot snapshot)
+    {
+        rmSlideDraftPoints.Clear();
+        rmSlideDraftPoints.AddRange(snapshot.Points);
+        rmSlideDraftLastBeat = snapshot.LastBeat;
+        rmSlideDraftLastX = snapshot.LastX;
+    }
+
+    /// <summary>
+    /// Ctrl+Z while a RM polyline draft (new or continuing an existing one) is
+    /// open: undo one draft step — the last appended waypoint or horizontal tail
+    /// move (right-click pops count as steps too). With no draft steps left the
+    /// draft is cancelled. Returns true when the draft consumed the command.
+    /// </summary>
+    public bool TryUndoRmSlideDraftStep()
+    {
+        if (!rmSlideDrafting) return false;
+        if (rmSlideDraftUndoHistory.Count == 0)
+        {
+            CancelRmSlideDraft(announce: false);
+            StatusChanged?.Invoke(this, "已取消 RM 折线草稿（草稿已无更早步骤）");
+            return true;
+        }
+        var current = CaptureRmSlideDraftSnapshot();
+        var snapshot = rmSlideDraftUndoHistory[^1];
+        rmSlideDraftUndoHistory.RemoveAt(rmSlideDraftUndoHistory.Count - 1);
+        rmSlideDraftRedoHistory.Add(current);
+        RestoreRmSlideDraftSnapshot(snapshot);
+        StatusChanged?.Invoke(this, AvaloniaLocalizationCatalog.Format(
+            "已撤回折线草稿一步：现在 {0} 个折点（Ctrl+Y 可重做）", rmSlideDraftPoints.Count));
+        InvalidateVisual();
+        return true;
+    }
+
+    /// <summary>Ctrl+Y / Ctrl+Shift+Z while a RM polyline draft is open: reapply a draft step.</summary>
+    public bool TryRedoRmSlideDraftStep()
+    {
+        if (!rmSlideDrafting || rmSlideDraftRedoHistory.Count == 0) return false;
+        var current = CaptureRmSlideDraftSnapshot();
+        var snapshot = rmSlideDraftRedoHistory[^1];
+        rmSlideDraftRedoHistory.RemoveAt(rmSlideDraftRedoHistory.Count - 1);
+        rmSlideDraftUndoHistory.Add(current);
+        RestoreRmSlideDraftSnapshot(snapshot);
+        StatusChanged?.Invoke(this, AvaloniaLocalizationCatalog.Format(
+            "已重做折线草稿一步：现在 {0} 个折点", rmSlideDraftPoints.Count));
+        InvalidateVisual();
+        return true;
+    }
+
     private void HandleRmSlideToolClick(PointerPressedEventArgs eventArgs, Point point, TimelineGeometry geometry)
     {
         if (session == null) return;
@@ -4953,12 +5161,17 @@ public sealed class TimelineSurface : Control
                     .ToList();
                 rmSlideDrafting = true;
                 rmSlideDraftEditingId = slide.Id;
+                rmSlideDraftColor = slide.RmSlideColor;
                 rmSlideDraftOriginalPointCount = originalPointCount;
                 rmSlideDraftHeadLane = Math.Clamp(RmFreeRules.NearestLane(keyCount, headX), 0, keyCount - 1);
                 rmSlideDraftHeadBeat = slide.Beat;
                 rmSlideDraftHeadX = headX;
                 rmSlideDraftPoints.Clear();
                 rmSlideDraftPoints.AddRange(existingPoints);
+                rmSlideDraftOriginalPoints.Clear();
+                rmSlideDraftOriginalPoints.AddRange(existingPoints);
+                rmSlideDraftUndoHistory.Clear();
+                rmSlideDraftRedoHistory.Clear();
                 if (rmSlideDraftPoints.Count > 0)
                 {
                     rmSlideDraftLastBeat = rmSlideDraftPoints[^1].Beat;
@@ -4977,22 +5190,31 @@ public sealed class TimelineSurface : Control
                 InvalidateVisual();
                 return;
             }
-            var headLane = WorkspaceColumnAtX(point.X, geometry, point.Y);
-            if (!ProEditorWorkspaceGeometry.IsOfficialColumn(headLane, keyCount)) return;
+            if (!TryResolveRmSlideX(point, geometry, out var rmHeadX))
+            {
+                if (RmSlideOutOfBounds)
+                    StatusChanged?.Invoke(this, "折线超界：请在轨道左右各一轨宽度的范围内点击滑条头。");
+                return;
+            }
+            var headLane = Math.Clamp(RmFreeRules.LaneAtX(keyCount, rmHeadX), 0, keyCount - 1);
             var headBeat = PointerToNoteBeat(point.Y);
             rmSlideDrafting = true;
             rmSlideDraftEditingId = null;
+            rmSlideDraftColor = RmSlidePlacementColor;
             rmSlideDraftOriginalPointCount = 0;
             rmSlideDraftHeadLane = headLane;
             rmSlideDraftHeadBeat = headBeat;
-            rmSlideDraftHeadX = RmFreeRules.XForLane(keyCount, headLane);
+            rmSlideDraftHeadX = rmHeadX;
             rmSlideDraftLastBeat = headBeat;
             rmSlideDraftLastX = rmSlideDraftHeadX;
             rmSlideDraftPoints.Clear();
+            rmSlideDraftOriginalPoints.Clear();
+            rmSlideDraftUndoHistory.Clear();
+            rmSlideDraftRedoHistory.Clear();
             rmSlideHoverPoint = point;
             rmSlideHoverValid = true;
-            StatusChanged?.Invoke(this,
-                "RM 折线：已放置绿色滑条头。继续点击折点——同拍换轨=横向方向步，更晚的拍=纵向长条；Enter / 双击完成，右键依次撤回上一折点，Esc 取消。");
+            StatusChanged?.Invoke(this, AvaloniaLocalizationCatalog.Format(
+                "RM 折线：已放置滑条头（X={0}）。继续点击折点——同拍换轨=横向方向步，更晚的拍=纵向长条；Enter / 双击完成，右键依次撤回上一折点，Esc 取消。", rmHeadX));
             InvalidateVisual();
             return;
         }
@@ -5002,14 +5224,14 @@ public sealed class TimelineSurface : Control
             FinishRmSlideDraft();
             return;
         }
-        var lane = WorkspaceColumnAtX(point.X, geometry, point.Y);
-        if (!ProEditorWorkspaceGeometry.IsOfficialColumn(lane, session.Document.KeyCount))
+        if (!TryResolveRmSlideX(point, geometry, out var x))
         {
-            StatusChanged?.Invoke(this, "请在 RM 谱面的轨道范围内点击折点。");
+            StatusChanged?.Invoke(this, RmSlideOutOfBounds
+                ? "折线超界：请在轨道左右各一轨宽度的范围内点击折点（也可点击轨道内任意位置）。"
+                : "请在 RM 谱面的轨道范围内点击折点。");
             return;
         }
         var beat = PointerToNoteBeat(point.Y);
-        var x = RmFreeRules.XForLane(session.Document.KeyCount, lane);
         if (beat == rmSlideDraftLastBeat && x == rmSlideDraftLastX)
         {
             // Same cell again: finish, matching "click the last point" in a
@@ -5019,6 +5241,7 @@ public sealed class TimelineSurface : Control
         }
 
         var before = rmSlideDraftPoints.Count;
+        var snapshotBefore = CaptureRmSlideDraftSnapshot();
         if (!RmFreeEditingService.TryAppendOrthogonalStep(
                 rmSlideDraftPoints,
                 rmSlideDraftLastBeat,
@@ -5026,19 +5249,22 @@ public sealed class TimelineSurface : Control
                 beat,
                 x,
                 out var message,
-                rmSlideDraftHeadX))
+                rmSlideDraftHeadX,
+                RmSlideOutOfBounds))
         {
             if (!string.IsNullOrWhiteSpace(message)) StatusChanged?.Invoke(this, message);
             else FinishRmSlideDraft();
             return;
         }
+        PushRmSlideDraftUndoSnapshot(snapshotBefore);
         rmSlideDraftLastBeat = rmSlideDraftPoints[^1].Beat;
         rmSlideDraftLastX = rmSlideDraftPoints[^1].X;
         var added = rmSlideDraftPoints.Count - before;
+        var changeText = added > 0 ? $"+{added}" : "横向调整末端";
         StatusChanged?.Invoke(this,
-            AvaloniaLocalizationCatalog.Format("RM 折线：{0} 个折点（本次 +{1}），当前 X={2} · {3}；Enter / 双击完成，右键撤回上一折点，Esc 取消。",
+            AvaloniaLocalizationCatalog.Format("RM 折线：{0} 个折点（本次 {1}），当前 X={2} · {3}；Enter / 双击完成，右键撤回上一折点，Esc 取消。",
                 rmSlideDraftPoints.Count,
-                added,
+                changeText,
                 rmSlideDraftLastX,
                 WindowsBeatDisplayFormat.Format(rmSlideDraftLastBeat)));
         InvalidateVisual();
@@ -5053,22 +5279,23 @@ public sealed class TimelineSurface : Control
             CancelRmSlideDraft(announce: true);
             return;
         }
-        if (editingId.HasValue && rmSlideDraftPoints.Count == rmSlideDraftOriginalPointCount)
+        if (editingId.HasValue && SlideDraftMatchesOriginal())
         {
             CancelRmSlideDraft(announce: false);
-            StatusChanged?.Invoke(this, "原折线没有新增折点，保持原样");
+            StatusChanged?.Invoke(this, "原折线没有改动，保持原样");
             return;
         }
         var headLane = rmSlideDraftHeadLane;
         var headBeat = rmSlideDraftHeadBeat;
         var headX = rmSlideDraftHeadX;
+        var draftColor = rmSlideDraftColor;
         // Only real corners and the tail survive: collinear / same-beat draft
         // clicks are merged before the note is stored or replaced.
         var simplifiedPoints = rmSlideDraftPoints
             .Select(point => new RmSlidePoint
             {
                 Beat = RmBeatBridge.ToRmBeat(point.Beat),
-                X = Math.Clamp(point.X, RmFreeRules.MinX, RmFreeRules.MaxX)
+                X = RmFreeRules.ClampSlideX(point.X, true)
             })
             .ToList();
         RmFreeEditingService.SimplifySlidePoints(simplifiedPoints, RmBeatBridge.ToRmBeat(headBeat), headX);
@@ -5101,7 +5328,7 @@ public sealed class TimelineSurface : Control
                         .Select(point => new RmSlidePoint
                         {
                             Beat = RmBeatBridge.ToRmBeat(point.Beat),
-                            X = Math.Clamp(point.X, RmFreeRules.MinX, RmFreeRules.MaxX)
+                            X = RmFreeRules.ClampSlideX(point.X, true)
                         })
                         .ToList();
                     target.EndBeat = waypoints.Length > 0 && waypoints[^1].Beat.CompareTo(target.Beat) > 0
@@ -5124,12 +5351,25 @@ public sealed class TimelineSurface : Control
                 InvalidateVisual();
                 return;
             }
-            var placedId = RmFreeEditingService.PlaceRmSlide(session, headLane, headBeat, waypoints, PlacementGroup);
+            var placementGroup = rmSlideGroupAddToGroup ? PlacementGroup : 0;
+            var placedId = RmFreeEditingService.PlaceRmSlide(
+                session, headLane, headBeat, waypoints, placementGroup, headX,
+                rmSlideKeysoundHead, rmSlideKeysoundMiddle, rmSlideKeysoundTail, draftColor);
             if (placedId.HasValue)
             {
                 SelectionChanged?.Invoke(this, EventArgs.Empty);
+                var keysoundLabel = string.Concat(rmSlideKeysoundHead ? "头" : "", rmSlideKeysoundMiddle ? "节" : "", rmSlideKeysoundTail ? "尾" : "");
+                if (keysoundLabel.Length == 0) keysoundLabel = "无";
+                var colorLabel = draftColor == null
+                    ? "默认绿色"
+                    : RmFreeRules.IsSlideGroupRed(draftColor)
+                        ? "红色分组"
+                        : string.Equals(draftColor, RmFreeRules.SlideGroupBlue, StringComparison.OrdinalIgnoreCase)
+                            ? "蓝色分组"
+                            : $"自定义分组色 {draftColor}";
                 StatusChanged?.Invoke(this,
-                    AvaloniaLocalizationCatalog.Format("已创建绿色 RM 折线滑条 · {0} 个折点；水平段自动生成头/尾方向箭头", waypoints.Length));
+                    AvaloniaLocalizationCatalog.Format("已创建 RM 折线滑条 · {0} 个折点（Key 音 {1}；{2}）；水平段自动生成头/尾方向箭头",
+                        waypoints.Length, keysoundLabel, colorLabel));
             }
             else
             {
@@ -5143,6 +5383,9 @@ public sealed class TimelineSurface : Control
         InvalidateVisual();
     }
 
+    private bool SlideDraftMatchesOriginal() =>
+        RmFreeEditingService.WaypointsEqual(rmSlideDraftPoints, rmSlideDraftOriginalPoints);
+
     private void CancelRmSlideDraft(bool announce)
     {
         if (!rmSlideDrafting) return;
@@ -5150,6 +5393,10 @@ public sealed class TimelineSurface : Control
         rmSlideDraftEditingId = null;
         rmSlideDraftOriginalPointCount = 0;
         rmSlideDraftPoints.Clear();
+        rmSlideDraftOriginalPoints.Clear();
+        rmSlideDraftUndoHistory.Clear();
+        rmSlideDraftRedoHistory.Clear();
+        rmSlideDraftColor = null;
         rmSlideHoverValid = false;
         if (announce) StatusChanged?.Invoke(this, "已取消 RM 折线草稿");
         InvalidateVisual();
@@ -5190,6 +5437,7 @@ public sealed class TimelineSurface : Control
             CancelRmSlideDraft(announce: true);
             return;
         }
+        PushRmSlideDraftUndoSnapshot(CaptureRmSlideDraftSnapshot());
         rmSlideDraftPoints.RemoveAt(rmSlideDraftPoints.Count - 1);
         if (rmSlideDraftPoints.Count > 0)
         {
@@ -5210,22 +5458,18 @@ public sealed class TimelineSurface : Control
     private bool TryPopRmSlidePointAt(Point point, TimelineGeometry geometry)
     {
         if (session == null) return false;
-        ChartNote? note = null;
-        if (session.Selection.Count == 1)
-        {
-            var selectedId = session.Selection.First();
-            note = session.Document.Notes.FirstOrDefault(candidate => candidate.Id == selectedId);
-        }
-        if (note?.RmKind != RmNoteKind.Slide || note.RmSlidePoints is not { Count: > 0 })
-            note = HitTestRmDisplayedNote(point, geometry, excludedGroups: hiddenGroups);
+        // 0.2.9: 右键撤回折点 / 删整条折线只作用于“已选中”的那一条折线。
+        // 未选中（或选区不是单条折线）时不再自动命中、自动选中并删除它的折点；
+        // 之前的实现会先选中鼠标下的折线再删掉最后一个折点，导致未选中的
+        // （尤其是最后放置的）折线被右键“按部分删除”。
+        if (session.Selection.Count != 1) return false;
+        var selectedId = session.Selection.First();
+        var note = session.Document.Notes.FirstOrDefault(candidate => candidate.Id == selectedId);
         if (note?.RmKind != RmNoteKind.Slide || note.RmSlidePoints is not { Count: > 0 } points)
             return false;
-        if (!session.Selection.Contains(note.Id) || session.Selection.Count != 1)
-        {
-            session.Selection.Clear();
-            session.Selection.Add(note.Id);
-            SelectionChanged?.Invoke(this, EventArgs.Empty);
-        }
+        // 右键还必须落在选中的这条折线上，避免在别处右键误删。
+        var hit = HitTestRmDisplayedNote(point, geometry, excludedGroups: hiddenGroups);
+        if (hit == null || hit.Id != note.Id) return false;
         rmSelectedWaypointNoteId = note.Id;
         rmSelectedWaypointIndex = points.Count - 1;
         if (points.Count <= 1)
@@ -5285,7 +5529,10 @@ public sealed class TimelineSurface : Control
                 excludedGroups?.Contains(note.Group) == true)
                 continue;
             var headX = note.EffectiveRmX(keyCount);
-            var headPoint = new Point(RmXToPixel(headX, geometry), NoteYAtBeat(note.Beat, geometry));
+            var headPointY = note.RmKind == RmNoteKind.Slide
+                ? RmSlideYAtBeat(note.Beat, geometry)
+                : NoteYAtBeat(note.Beat, geometry);
+            var headPoint = new Point(RmXToPixel(headX, geometry), headPointY);
             var headRect = new Rect(headPoint.X - width / 2 - 2, headPoint.Y - noteHeight / 2 - 2, width + 4, noteHeight + 4);
             var score = double.PositiveInfinity;
             if (headRect.Contains(pointer))
@@ -5303,8 +5550,8 @@ public sealed class TimelineSurface : Control
                     if (currentBeat.CompareTo(prevBeat) > 0)
                     {
                         var x = RmXToPixel(prevX, geometry);
-                        var y1 = NoteYAtBeat(prevBeat, geometry);
-                        var y2 = NoteYAtBeat(currentBeat, geometry);
+                        var y1 = RmSlideYAtBeat(prevBeat, geometry);
+                        var y2 = RmSlideYAtBeat(currentBeat, geometry);
                         var top = Math.Min(y1, y2) - bandThickness / 2;
                         var height = Math.Abs(y2 - y1) + bandThickness;
                         var column = new Rect(x - bodyWidth / 2, top, bodyWidth, height);
@@ -5318,7 +5565,7 @@ public sealed class TimelineSurface : Control
                     {
                         var x1 = RmXToPixel(prevX, geometry);
                         var x2 = RmXToPixel(currentX, geometry);
-                        var y = NoteYAtBeat(currentBeat, geometry);
+                        var y = RmSlideYAtBeat(currentBeat, geometry);
                         var band = new Rect(Math.Min(x1, x2) - 6, y - bandThickness / 2, Math.Abs(x2 - x1) + 12, bandThickness);
                         if (band.Contains(pointer))
                         {
@@ -7227,7 +7474,7 @@ public sealed class TimelineSurface : Control
                 for (var i = 0; i < points.Count; i++)
                 {
                     var movedBeat = BasicChartEditingService.ApplyRelativeMove(points[i].Beat, previewBeatMove);
-                    points[i] = (movedBeat, Math.Clamp(points[i].X + deltaX, RmFreeRules.MinX, RmFreeRules.MaxX));
+                    points[i] = (movedBeat, RmFreeRules.ClampSlideX(points[i].X + deltaX, true));
                 }
             }
             catch (Exception exception) when (IsExpectedEditException(exception))
@@ -7236,14 +7483,18 @@ public sealed class TimelineSurface : Control
             }
         }
 
+        // Tap / Flick keep the normal note-anchor position; only the slide path
+        // itself uses RmSlideYAtBeat (thin look sits exactly on the beat line).
         var headY = NoteYAtBeat(headBeat, geometry);
         var kind = note.RmKind ?? RmNoteKind.Tap;
         switch (kind)
         {
             case RmNoteKind.Slide:
-                DrawRmSlidePath(context, geometry, headBeat, headX, points, isSelected, 1, draft: false);
+                DrawRmSlidePath(context, geometry, headBeat, headX, points, isSelected, 1, draft: false,
+                    colorHex: note.RmSlideColor);
                 if (isSelected && !dragging && points.Count > 0)
-                    DrawRmSlideWaypointHandles(context, geometry, note.Id, headX, points);
+                    DrawRmSlideWaypointHandles(context, geometry, note.Id, headX, points, rmSlideThinStyle,
+                        ResolveRmSlideAccent(note.RmSlideColor));
                 break;
             case RmNoteKind.FlickLeft:
             case RmNoteKind.FlickRight:
@@ -7287,15 +7538,19 @@ public sealed class TimelineSurface : Control
         IReadOnlyList<(BeatPosition Beat, int X)> waypoints,
         bool selected,
         double opacity,
-        bool draft)
+        bool draft,
+        string? colorHex = null)
     {
         var width = GetRenderedNoteWidth(geometry.LaneWidth);
-        var ribbonThickness = Math.Max(6, width * 0.30);
+        // 0.2.7: 细线外观（更细、方形）默认关闭；开着时色带与箭头整体收细。
+        var thin = rmSlideThinStyle;
+        var accent = ResolveRmSlideAccent(colorHex);
+        var ribbonThickness = thin ? Math.Max(2.6, width * 0.13) : Math.Max(6, width * 0.30);
         var effectiveOpacity = Math.Clamp(opacity, 0, 1) * (draft ? 0.78 : 1);
         using (context.PushOpacity(effectiveOpacity))
         {
             var centerLine = BuildRmSlideGeometry(headBeat, headX, waypoints, geometry);
-            DrawRmRibbon(context, centerLine, ribbonThickness, selected, draft);
+            DrawRmRibbon(context, centerLine, ribbonThickness, selected, draft, thin, accent);
 
             // Pass 1: directions and the two terminal horizontal segments.
             var prevBeat = headBeat;
@@ -7309,7 +7564,7 @@ public sealed class TimelineSurface : Control
             foreach (var rawPoint in waypoints)
             {
                 var currentBeat = rawPoint.Beat;
-                var currentX = Math.Clamp(rawPoint.X, RmFreeRules.MinX, RmFreeRules.MaxX);
+                var currentX = RmFreeRules.ClampSlideX(rawPoint.X, true);
                 if (currentBeat.CompareTo(prevBeat) < 0) currentBeat = prevBeat;
                 if (currentBeat.CompareTo(prevBeat) > 0)
                 {
@@ -7335,12 +7590,13 @@ public sealed class TimelineSurface : Control
             // End tinting is painted ON the ribbon itself (no floating bubble):
             // a soft gradient from pink-purple/blue at the head or tail fades
             // back into green along the terminal horizontal segment.
-            if (headDirection is { } headSign and not 0)
+            // 分组颜色的折线整条同色，不再叠加默认绿色的头尾渐变。
+            if (accent == null && headDirection is { } headSign and not 0)
                 DrawRmDirectionTint(context, RmXToPixel(headX, geometry), RmXToPixel(headOtherX, geometry),
-                    NoteYAtBeat(headBeat, geometry), ribbonThickness, headSign, draft);
-            if (lastStepHorizontal && tailDirection != 0)
+                    RmSlideYAtBeat(headBeat, geometry), ribbonThickness, headSign, draft);
+            if (accent == null && lastStepHorizontal && tailDirection != 0)
                 DrawRmDirectionTint(context, RmXToPixel(prevX, geometry), RmXToPixel(tailOtherX, geometry),
-                    NoteYAtBeat(prevBeat, geometry), ribbonThickness, tailDirection, draft);
+                    RmSlideYAtBeat(prevBeat, geometry), ribbonThickness, tailDirection, draft);
 
             // Pass 2: small direction-coloured arrows at each horizontal step.
             prevBeat = headBeat;
@@ -7348,19 +7604,19 @@ public sealed class TimelineSurface : Control
             foreach (var rawPoint in waypoints)
             {
                 var currentBeat = rawPoint.Beat;
-                var currentX = Math.Clamp(rawPoint.X, RmFreeRules.MinX, RmFreeRules.MaxX);
+                var currentX = RmFreeRules.ClampSlideX(rawPoint.X, true);
                 if (currentBeat.CompareTo(prevBeat) < 0) currentBeat = prevBeat;
                 if (currentX != prevX)
-                    DrawRmDirectionArrow(context, RmXToPixel(currentX, geometry), NoteYAtBeat(currentBeat, geometry),
-                        Math.Sign(currentX - prevX), ribbonThickness, draft);
+                    DrawRmDirectionArrow(context, RmXToPixel(currentX, geometry), RmSlideYAtBeat(currentBeat, geometry),
+                        Math.Sign(currentX - prevX), ribbonThickness, draft, thin, accent);
                 prevBeat = currentBeat;
                 prevX = currentX;
             }
             if (!lastStepHorizontal)
-                DrawRmSlideTailCap(context, RmXToPixel(prevX, geometry), NoteYAtBeat(prevBeat, geometry),
-                    width, selected, draft);
-            DrawRmSlideHead(context, RmXToPixel(headX, geometry), NoteYAtBeat(headBeat, geometry),
-                width, headDirection, selected, draft);
+                DrawRmSlideTailCap(context, RmXToPixel(prevX, geometry), RmSlideYAtBeat(prevBeat, geometry),
+                    width, selected, draft, thin, accent);
+            DrawRmSlideHead(context, RmXToPixel(headX, geometry), RmSlideYAtBeat(headBeat, geometry),
+                width, headDirection, selected, draft, thin, accent);
         }
     }
 
@@ -7414,16 +7670,16 @@ public sealed class TimelineSurface : Control
         using var g = result.Open();
         var prevBeat = headBeat;
         var prevX = headX;
-        g.BeginFigure(new Point(RmXToPixel(headX, geometry), NoteYAtBeat(headBeat, geometry)), false);
+        g.BeginFigure(new Point(RmXToPixel(headX, geometry), RmSlideYAtBeat(headBeat, geometry)), false);
         foreach (var rawPoint in waypoints)
         {
             var currentBeat = rawPoint.Beat;
             if (currentBeat.CompareTo(prevBeat) < 0) currentBeat = prevBeat;
             var currentX = Math.Clamp(rawPoint.X, RmFreeRules.MinX, RmFreeRules.MaxX);
             if (currentBeat.CompareTo(prevBeat) > 0)
-                g.LineTo(new Point(RmXToPixel(prevX, geometry), NoteYAtBeat(currentBeat, geometry)));
+                g.LineTo(new Point(RmXToPixel(prevX, geometry), RmSlideYAtBeat(currentBeat, geometry)));
             if (currentX != prevX)
-                g.LineTo(new Point(RmXToPixel(currentX, geometry), NoteYAtBeat(currentBeat, geometry)));
+                g.LineTo(new Point(RmXToPixel(currentX, geometry), RmSlideYAtBeat(currentBeat, geometry)));
             prevBeat = currentBeat;
             prevX = currentX;
         }
@@ -7437,20 +7693,38 @@ public sealed class TimelineSurface : Control
         Geometry centerLine,
         double thickness,
         bool selected,
-        bool draft)
+        bool draft,
+        bool thin = false,
+        RmSlideAccent? accent = null)
     {
-        // Flat pen ends keep the path from bulging into a U-shape under the
-        // head/tail plates; round joins make every corner continuous and soft.
+        // Default look: flat pen ends keep the path from bulging into a U-shape
+        // under the head/tail plates and round joins keep every corner soft.
+        // 细线外观: square caps + mitred (square) corners, a much thinner stroke,
+        // so the exact route is easier to read while editing.
+        var cap = thin ? PenLineCap.Square : PenLineCap.Flat;
+        var join = thin ? PenLineJoin.Miter : PenLineJoin.Round;
         if (selected)
             context.DrawGeometry(null,
-                new Pen(new SolidColorBrush(Color.Parse("#78FFE18A")), thickness + 3.4, null, PenLineCap.Flat, PenLineJoin.Round),
+                new Pen(new SolidColorBrush(Color.Parse("#78FFE18A")), thickness + (thin ? 2.2 : 3.4), null, cap, join),
                 centerLine);
+        if (accent != null)
+        {
+            // 折线分组颜色：边线/色带都换成该折线的颜色（蓝或红），整条折线同色。
+            context.DrawGeometry(null,
+                new Pen(accent.Edge, thickness + (thin ? 1.2 : 1.9), null, cap, join), centerLine);
+            context.DrawGeometry(null,
+                draft
+                    ? new Pen(accent.DraftBody, thickness, new DashStyle([4, 3], 0), cap, join)
+                    : new Pen(accent.Body, thickness, null, cap, join),
+                centerLine);
+            return;
+        }
         context.DrawGeometry(null,
-            new Pen(RmRibbonEdgeBrush, thickness + 1.9, null, PenLineCap.Flat, PenLineJoin.Round), centerLine);
+            new Pen(RmRibbonEdgeBrush, thickness + 1.9, null, cap, join), centerLine);
         context.DrawGeometry(null,
             draft
-                ? new Pen(RmDraftBodyBrush, thickness, new DashStyle([4, 3], 0), PenLineCap.Flat, PenLineJoin.Round)
-                : new Pen(RmGreenBodyBrush, thickness, null, PenLineCap.Flat, PenLineJoin.Round),
+                ? new Pen(RmDraftBodyBrush, thickness, new DashStyle([4, 3], 0), cap, join)
+                : new Pen(RmGreenBodyBrush, thickness, null, cap, join),
             centerLine);
     }
 
@@ -7460,12 +7734,15 @@ public sealed class TimelineSurface : Control
         double y,
         int direction,
         double ribbonThickness,
-        bool draft)
+        bool draft,
+        bool thin = false,
+        RmSlideAccent? accent = null)
     {
         if (direction == 0) return;
         var right = direction > 0;
-        var arrowLength = Math.Max(8, ribbonThickness * 1.05);
-        var arrowHalf = Math.Max(4, ribbonThickness * 0.58);
+        // 细线外观: smaller, squarer arrow head that matches the thin square line.
+        var arrowLength = thin ? Math.Max(5.0, ribbonThickness * 2.0) : Math.Max(8, ribbonThickness * 1.05);
+        var arrowHalf = thin ? Math.Max(2.6, ribbonThickness * 0.95) : Math.Max(4, ribbonThickness * 0.58);
         var tip = new Point(endX + direction * arrowLength * 0.48, y);
         var baseX = endX - direction * arrowLength * 0.32;
         var arrow = new StreamGeometry();
@@ -7475,6 +7752,11 @@ public sealed class TimelineSurface : Control
             g.LineTo(new Point(baseX, y - arrowHalf));
             g.LineTo(new Point(baseX, y + arrowHalf));
             g.EndFigure(true);
+        }
+        if (accent != null)
+        {
+            context.DrawGeometry(draft ? accent.DraftBody : accent.Arrow, draft ? RmDraftPen : accent.ArrowPen, arrow);
+            return;
         }
         context.DrawGeometry(
             draft
@@ -7596,17 +7878,25 @@ public sealed class TimelineSurface : Control
         double width,
         int? direction,
         bool selected,
-        bool draft)
+        bool draft,
+        bool thin = false,
+        RmSlideAccent? accent = null)
     {
-        var headWidth = Math.Max(10, width * 0.82);
-        var headHeight = Math.Max(8, noteHeight * 0.86);
+        // 细线外观: a small square head instead of the big rounded plate.
+        var headWidth = thin ? Math.Max(4.5, width * 0.34) : Math.Max(10, width * 0.82);
+        var headHeight = thin ? Math.Max(4.5, noteHeight * 0.34) : Math.Max(8, noteHeight * 0.86);
+        var corner = thin ? 0 : 3;
         var rect = new Rect(centerX - headWidth / 2, centerY - headHeight / 2, headWidth, headHeight);
+        IPen headPen;
+        if (draft) headPen = RmDraftPen;
+        else if (accent != null) headPen = accent.EdgePen;
+        else headPen = new Pen(RmRibbonEdgeBrush, 1.1, null, PenLineCap.Flat, PenLineJoin.Round);
         context.DrawRectangle(
-            draft ? RmDraftBodyBrush : RmGreenHeadBrush,
-            draft ? RmDraftPen : new Pen(RmRibbonEdgeBrush, 1.1, null, PenLineCap.Flat, PenLineJoin.Round),
+            draft ? RmDraftBodyBrush : accent?.Head ?? RmGreenHeadBrush,
+            headPen,
             rect,
-            3,
-            3);
+            corner,
+            corner);
         if (direction is { } sign and not 0)
         {
             // Head direction: the first horizontal step starts on the head beat.
@@ -7630,17 +7920,25 @@ public sealed class TimelineSurface : Control
         double centerY,
         double width,
         bool selected,
-        bool draft)
+        bool draft,
+        bool thin = false,
+        RmSlideAccent? accent = null)
     {
-        var capWidth = Math.Max(6, width * 0.48);
-        var capHeight = Math.Max(4, noteHeight * 0.48);
+        // 细线外观: a small square tail marker.
+        var capWidth = thin ? Math.Max(3.5, width * 0.22) : Math.Max(6, width * 0.48);
+        var capHeight = thin ? Math.Max(3.5, noteHeight * 0.22) : Math.Max(4, noteHeight * 0.48);
+        var corner = thin ? 0 : 2.5;
         var rect = new Rect(centerX - capWidth / 2, centerY - capHeight / 2, capWidth, capHeight);
+        IPen capPen;
+        if (draft) capPen = RmDraftPen;
+        else if (accent != null) capPen = accent.EdgePen;
+        else capPen = new Pen(RmRibbonEdgeBrush, 1.0, null, PenLineCap.Flat, PenLineJoin.Round);
         context.DrawRectangle(
-            draft ? RmDraftBodyBrush : RmGreenNodeBrush,
-            draft ? RmDraftPen : new Pen(RmRibbonEdgeBrush, 1.0, null, PenLineCap.Flat, PenLineJoin.Round),
+            draft ? RmDraftBodyBrush : accent?.Node ?? RmGreenNodeBrush,
+            capPen,
             rect,
-            2.5,
-            2.5);
+            corner,
+            corner);
         if (selected)
             context.DrawRectangle(null, RmSelectedOverlayPen, rect.Inflate(2.2), 3.5, 3.5);
     }
@@ -7707,7 +8005,9 @@ public sealed class TimelineSurface : Control
         TimelineGeometry geometry,
         Guid noteId,
         int headX,
-        IReadOnlyList<(BeatPosition Beat, int X)> waypoints)
+        IReadOnlyList<(BeatPosition Beat, int X)> waypoints,
+        bool thin = false,
+        RmSlideAccent? accent = null)
     {
         for (var index = 0; index < waypoints.Count; index++)
         {
@@ -7718,14 +8018,28 @@ public sealed class TimelineSurface : Control
             if (waypoints[index].X == previousX) continue;
             var center = new Point(
                 RmXToPixel(waypoints[index].X, geometry),
-                NoteYAtBeat(waypoints[index].Beat, geometry));
+                RmSlideYAtBeat(waypoints[index].Beat, geometry));
             var selected = rmSelectedWaypointNoteId == noteId && rmSelectedWaypointIndex == index;
             var radius = selected ? 6.0 : 4.8;
+            var handleFill = selected ? RmGreenHighlightBrush : accent?.HandleFill ?? RmHandleFillBrush;
+            var handlePen = accent?.HandlePen ?? RmHandlePen;
+            if (thin)
+            {
+                // 细线外观: square node handles to match the square thin line.
+                var rect = new Rect(center.X - radius, center.Y - radius, radius * 2, radius * 2);
+                if (selected)
+                    context.DrawRectangle(null, RmSelectedOverlayPen, rect.Inflate(3.1), 0, 0);
+                context.DrawRectangle(handleFill, handlePen, rect, 0, 0);
+                if (!selected)
+                    context.DrawRectangle(RmGreenHighlightBrush, null,
+                        new Rect(center.X - 1.5, center.Y - 1.5, 3, 3), 0, 0);
+                continue;
+            }
             if (selected)
                 context.DrawEllipse(null, RmSelectedOverlayPen, center, radius + 3.1, radius + 3.1);
             context.DrawEllipse(
-                selected ? RmGreenHighlightBrush : RmHandleFillBrush,
-                RmHandlePen,
+                handleFill,
+                handlePen,
                 center,
                 radius,
                 radius);
@@ -7772,18 +8086,18 @@ public sealed class TimelineSurface : Control
             rmSlideDraftPoints,
             selected: false,
             opacity: 0.95,
-            draft: true);
+            draft: true,
+            colorHex: rmSlideDraftColor);
 
         if (!rmSlideHoverValid) return;
-        var hoverLane = WorkspaceColumnAtX(rmSlideHoverPoint.X, geometry, rmSlideHoverPoint.Y);
-        if (hoverLane < 0 || hoverLane >= keyCount) return;
+        if (!TryResolveRmSlideX(rmSlideHoverPoint, geometry, out var hoverX)) return;
         var hoverBeat = PointerToNoteBeat(rmSlideHoverPoint.Y);
-        var hoverX = RmFreeRules.XForLane(keyCount, hoverLane);
         var preview = new List<(BeatPosition Beat, int X)>(rmSlideDraftPoints);
         var (lastBeat, lastX) = preview.Count > 0
             ? preview[^1]
             : (rmSlideDraftHeadBeat, rmSlideDraftHeadX);
-        if (!RmFreeEditingService.TryAppendOrthogonalStep(preview, lastBeat, lastX, hoverBeat, hoverX, out _, rmSlideDraftHeadX))
+        if (!RmFreeEditingService.TryAppendOrthogonalStep(preview, lastBeat, lastX, hoverBeat, hoverX, out _,
+                rmSlideDraftHeadX, RmSlideOutOfBounds))
             return;
         if (preview.Count == rmSlideDraftPoints.Count)
         {
@@ -7810,10 +8124,12 @@ public sealed class TimelineSurface : Control
         IReadOnlyList<(BeatPosition Beat, int X)> extra)
     {
         if (extra.Count == 0) return;
-        var ribbonThickness = Math.Max(6, GetRenderedNoteWidth(geometry.LaneWidth) * 0.30);
+        var width = GetRenderedNoteWidth(geometry.LaneWidth);
+        var ribbonThickness = rmSlideThinStyle ? Math.Max(2.6, width * 0.13) : Math.Max(6, width * 0.30);
         var centerLine = BuildRmSlideGeometry(fromBeat, fromX, extra, geometry);
         using (context.PushOpacity(0.48))
-            DrawRmRibbon(context, centerLine, ribbonThickness, selected: false, draft: true);
+            DrawRmRibbon(context, centerLine, ribbonThickness, selected: false, draft: true,
+                rmSlideThinStyle, ResolveRmSlideAccent(rmSlideDraftColor));
     }
 
     /// <summary>
@@ -8403,7 +8719,7 @@ public sealed class TimelineSurface : Control
                 var y2 = YAtBeat((note.EndBeat ?? note.Beat).Value, geometry);
                 var half = Math.Max(5, style.SdvxWidthLanes / Math.Max(1, geometry.KeyCount) * trackWidth * 0.5) + 9;
                 double distance;
-                if (note.VividType == 22)
+                if (note.VividType == 22 || (note.VividType == 20 && style.SdvxCurveType != "B"))
                 {
                     var curve = new List<Point> { new(x1, y1) };
                     AppendArciveCurvePoints(curve, new Point(x1, y1), new Point(x2, y2), style.SdvxCurveType);
@@ -9157,15 +9473,14 @@ public sealed class TimelineSurface : Control
             parent != null && parent.SdvxWidthLanes > 0 ? parent.SdvxWidthLanes : parentStyle.SdvxWidthLanes, 0.25, 4);
         var widthFraction = widthLanes / 4.0;
         var arcKind = parent?.VividType == 22 || (parent == null && parentStyle.Kind == 22) ? 22 : 20;
-        // Arcive arcs may mix curve types per segment: each appended segment uses
-        // the currently chosen Arc curve from the palette (falling back to the
-        // parent arc's curve if the active brush is not an Arc brush). Changing
-        // the curve while a different/no note is selected never rewrites existing
-        // segments; it only affects the next segment placed/selected for edit.
+        // Arcive arcs and SDVX arcs may mix curve types per segment: each appended
+        // segment uses the currently chosen arc curve from the palette (falling back
+        // to the parent arc's curve if the active brush is not the same arc brush).
+        // Changing the curve while a different/no note is selected never rewrites
+        // existing segments; it only affects the next segment placed/selected for edit.
         var brushStyle = VividPlacementStyle.Normalized();
-        var segmentCurve = arcKind == 22
-            ? (brushStyle.Kind == 22 ? brushStyle.SdvxCurveType : parentStyle.SdvxCurveType)
-            : "B";
+        var brushIsArcKind = arcKind == 22 ? brushStyle.Kind == 22 : brushStyle.Kind == 20;
+        var segmentCurve = brushIsArcKind ? brushStyle.SdvxCurveType : parentStyle.SdvxCurveType;
         var id = Guid.NewGuid();
         session.Mutate(document =>
         {
@@ -9995,8 +10310,9 @@ public sealed class TimelineSurface : Control
                 : (double.IsFinite(arc.BgStartX) ? arc.BgStartX : 0.5);
             var endBeat = (arc.EndBeat ?? arc.Beat).Value;
             var p = new Point(geometry.TrackLeft + endX * trackWidth, YAtBeat(endBeat, geometry));
-            if (arc.VividType == 22)
-                AppendArciveCurvePoints(points, points[^1], p, VividNoteStyle.FromNote(arc).SdvxCurveType);
+            var arcCurve = VividNoteStyle.FromNote(arc).SdvxCurveType;
+            if (arc.VividType == 22 || (arc.VividType == 20 && arcCurve != "B"))
+                AppendArciveCurvePoints(points, points[^1], p, arcCurve);
             else if (points.Count == 0 || Math.Abs(points[^1].X - p.X) > 0.1 || Math.Abs(points[^1].Y - p.Y) > 0.1)
                 points.Add(p);
         }
@@ -10817,154 +11133,383 @@ public sealed class TimelineSurface : Control
         ctx.QuadraticBezierTo(mid, to);
     }
 
-    /// <summary>Evaluated 风味4K SV script with a coherent time/space model (ms / seconds / beats).</summary>
-    private sealed record ScriptEffectEval(
-        VividFlavorScript Script, double StartMs, double EndMs, double NowMs,
-        double Envelope, double Progress, double ElapsedSeconds, double DurationSeconds);
+    // ───────────── 事件轨道 (event tracks) ─────────────
+    private const double EventRailWidth = 20;
+    private const double EventRailGap = 6;
+    private bool eventPlacementEnabled;
+    private string eventPlacementType = VividEventTypes.NoteHide;
+    private int eventPlacementLane = -1;
+    private double eventPlacementAmplitude = 1;
+    private string? selectedEventId;
+    private bool eventDrafting;
+    private int eventDraftTrack;
+    private double eventDraftStartBeat;
+    private double eventDraftCurrentBeat;
 
-    private ChartDocument? scriptTimingDocument;
-    private long scriptTimingSerial = long.MinValue;
-    private TimingMap? scriptTimingMap;
-
-    private static bool IsScriptFilterEffect(string? type) =>
-        !string.IsNullOrEmpty(type) &&
-        (type.StartsWith("滤镜", StringComparison.Ordinal) || type.Contains("颜色滤镜", StringComparison.Ordinal));
-
-    private static double ScriptCurveEase(string curve, double t) =>
-        DecalCurveProgress(string.IsNullOrWhiteSpace(curve) ? "B" : curve, Math.Clamp(t, 0, 1));
-
-    private double ScriptChartMs()
+    /// <summary>Timing → 事件轨道: allow click/drag on an event rail to create events.</summary>
+    public bool EventPlacementEnabled
     {
-        if (session == null) return 0;
-        try
+        get => eventPlacementEnabled;
+        set
         {
-            if (session.Document.Vivid is not { FlavorScripts.Count: > 0 }) return CurrentBeat * 500.0;
-            // Cache the TimingMap while the document serial is unchanged: rebuilding
-            // it on every Render was a major source of lag when a script became active.
-            if (!ReferenceEquals(scriptTimingDocument, session.Document) ||
-                scriptTimingSerial != session.ChangeSerial || scriptTimingMap == null)
-            {
-                scriptTimingMap = new TimingMap(session.Document.Timing);
-                scriptTimingDocument = session.Document;
-                scriptTimingSerial = session.ChangeSerial;
-            }
-            return scriptTimingMap.BeatToMilliseconds(BeatPosition.FromDouble(CurrentBeat));
+            if (eventPlacementEnabled == value) return;
+            eventPlacementEnabled = value;
+            if (!value && eventDrafting) CancelEventDraft();
+            InvalidateVisual();
         }
-        catch { return CurrentBeat * 500.0; }
     }
 
-    /// <summary>
-    /// 风味4K SV scripts live in VividChartData.FlavorScripts and are previewed only
-    /// while the editor SV/VSM preview switch is enabled. Hidden scripts never run.
-    /// [StartBeat, EndBeat] is the effect span; 时间 = seconds to ease in (or the
-    /// horizontal-move period); 恢复 = seconds after EndBeat to smoothly restore.
-    /// </summary>
-    private ScriptEffectEval? ActiveScriptEffect()
+    public string EventPlacementType
     {
-        if (session == null || !editorScrollEffectsEnabled) return null;
-        if (session.Document.Vivid is not { IsFlavor4K: true, FlavorScripts.Count: > 0 } vivid) return null;
-        if (!vivid.FlavorScripts.Any(script => !script.Hidden)) return null;
-        var nowMs = ScriptChartMs();
-        TimingMap? map = null;
-        try { map = scriptTimingMap; } catch { map = null; }
-        double BeatMs(double beat)
-        {
-            try { return map?.BeatToMilliseconds(BeatPosition.FromDouble(beat)) ?? beat * 500.0; }
-            catch { return beat * 500.0; }
-        }
-        ScriptEffectEval? chosen = null;
-        var chosenScore = double.PositiveInfinity;
-        foreach (var script in vivid.FlavorScripts)
-        {
-            if (script.Hidden) continue;
-            var startBeat = Math.Max(0, script.StartBeat);
-            var endBeat = Math.Max(startBeat + 0.01, script.EndBeat);
-            var startMs = BeatMs(startBeat);
-            var endMs = Math.Max(startMs + 1, BeatMs(endBeat));
-            var restoreMs = Math.Clamp(script.Restore, 0, 600) * 1000.0;
-            if (nowMs < startMs - 0.5 || nowMs > endMs + restoreMs + 0.5) continue;
-            var tweenMs = Math.Clamp(script.Time, 0.05, 60) * 1000.0;
-            double envelope;
-            if (nowMs <= endMs)
-            {
-                var ramp = Math.Min(tweenMs, Math.Max(1, endMs - startMs));
-                envelope = ScriptCurveEase(script.Curve, (nowMs - startMs) / Math.Max(1, ramp));
-            }
-            else
-            {
-                if (restoreMs <= 0.5) continue;
-                envelope = 1.0 - ScriptCurveEase(script.Curve, (nowMs - endMs) / restoreMs);
-            }
-            envelope = Math.Clamp(envelope, 0, 1);
-            var progress = Math.Clamp((nowMs - startMs) / Math.Max(1, endMs - startMs), 0, 1);
-            var eval = new ScriptEffectEval(script, startMs, endMs, nowMs, envelope, progress,
-                (nowMs - startMs) / 1000.0, (endMs - startMs) / 1000.0);
-            // Prefer the script whose active span is shortest around the playhead.
-            var score = Math.Abs(nowMs - (startMs + endMs) / 2.0);
-            if (score < chosenScore)
-            {
-                chosenScore = score;
-                chosen = eval;
-            }
-        }
-        return chosen;
+        get => eventPlacementType;
+        set => eventPlacementType = VividEventTypes.Normalize(value);
     }
 
-    private IDisposable? PushScriptEffectTransform(DrawingContext context, TimelineGeometry geometry, ScriptEffectEval? eval)
+    public int EventPlacementLane
     {
-        if (eval == null || eval.Envelope <= 0.0005) return null;
-        var type = eval.Script.Type;
-        var centerX = (geometry.TrackLeft + geometry.TrackRight) / 2.0;
-        var centerY = geometry.JudgementY;
-        if (type.Contains("倒转", StringComparison.Ordinal))
-        {
-            var scaleY = 1.0 - 2.0 * eval.Envelope;
-            if (Math.Abs(scaleY - 1.0) < 0.002) return null;
-            return context.PushTransform(
-                Matrix.CreateTranslation(-centerX, -centerY) *
-                Matrix.CreateScale(1, scaleY) *
-                Matrix.CreateTranslation(centerX, centerY));
-        }
-        if (type.Contains("扩大视角", StringComparison.Ordinal))
-        {
-            var target = Math.Clamp(eval.Script.Amplitude, 0.25, 4.0);
-            var factor = 1.0 + (target - 1.0) * eval.Envelope;
-            if (Math.Abs(factor - 1.0) < 0.002) return null;
-            return context.PushTransform(
-                Matrix.CreateTranslation(-centerX, -centerY) *
-                Matrix.CreateScale(factor, factor) *
-                Matrix.CreateTranslation(centerX, centerY));
-        }
-        if (type.Contains("横向移动", StringComparison.Ordinal))
-        {
-            var period = Math.Clamp(eval.Script.Time, 0.05, 60);
-            var offset = geometry.LaneWidth * Math.Clamp(eval.Script.Amplitude, -8, 8) * eval.Envelope *
-                         Math.Sin(2.0 * Math.PI * eval.ElapsedSeconds / period);
-            return Math.Abs(offset) < 0.05 ? null : context.PushTransform(Matrix.CreateTranslation(offset, 0));
-        }
-        return null;
+        get => eventPlacementLane;
+        set => eventPlacementLane = Math.Clamp(value < 0 ? -1 : value, -1, 19);
     }
 
-    private void DrawScriptFilterOverlays(DrawingContext context, TimelineGeometry geometry, ScriptEffectEval? eval)
+    public double EventPlacementAmplitude
     {
-        if (eval == null) return;
-        var name = eval.Script.Type;
-        if (name == "整体发光")
-            DrawGlowShaderOverlay(context, geometry, eval);
-        if (name.Contains("单轨静止", StringComparison.Ordinal) || name.Contains("单轨变速", StringComparison.Ordinal))
+        get => eventPlacementAmplitude;
+        set => eventPlacementAmplitude = double.IsFinite(value) ? value : 1;
+    }
+
+    public string? SelectedEventId => selectedEventId;
+
+    /// <summary>Raised when an event is picked on the timeline / created / removed ("" = none).</summary>
+    public event EventHandler<string>? EventSelected;
+
+    public void SelectEvent(string? id)
+    {
+        var next = string.IsNullOrEmpty(id) ? null : id;
+        if (selectedEventId == next) return;
+        selectedEventId = next;
+        InvalidateVisual();
+    }
+
+    private IReadOnlyList<VividEventTrack> VisibleEventTracks() =>
+        session?.Document is { IsVivid4Ksp: true, Vivid: { } vivid }
+            ? vivid.EffectiveEventTracks()
+            : Array.Empty<VividEventTrack>();
+
+    private (double Left, double Right, IReadOnlyList<VividEventTrack> Tracks) EventRailLayout(TimelineGeometry geometry)
+    {
+        var tracks = VisibleEventTracks();
+        if (tracks.Count == 0) return (0, 0, tracks);
+        var width = tracks.Count * EventRailWidth;
+        var desired = geometry.GridRight + EventRailGap;
+        var maxLeft = Math.Max(0, Bounds.Width - width - 2);
+        var left = Math.Max(2, Math.Min(desired, maxLeft));
+        return (left, left + width, tracks);
+    }
+
+    /// <summary>Right edge (x) of the event rail band; equals TrackRight when no track exists.</summary>
+    private double EventRailRight(TimelineGeometry geometry)
+    {
+        var layout = EventRailLayout(geometry);
+        return layout.Tracks.Count > 0 ? layout.Right + EventRailGap : geometry.TrackRight;
+    }
+
+    private static Color EventTypeColor(string type) => type switch
+    {
+        VividEventTypes.NoteShow => Color.Parse("#59C08A"),
+        VividEventTypes.LaneSpeed => Color.Parse("#4FA8E0"),
+        VividEventTypes.NoteShake => Color.Parse("#D7A24B"),
+        _ => Color.Parse("#E0715D")
+    };
+
+    private static string EventTypeGlyph(string type) => type switch
+    {
+        VividEventTypes.NoteShow => "现",
+        VividEventTypes.LaneSpeed => "速",
+        VividEventTypes.NoteShake => "抖",
+        _ => "消"
+    };
+
+    private void DrawEventTracks(DrawingContext context, TimelineGeometry geometry)
+    {
+        if (session == null || session.Document is not { IsVivid4Ksp: true, Vivid: { } vivid }) return;
+        var layout = EventRailLayout(geometry);
+        var tracks = layout.Tracks;
+        if (tracks.Count == 0) return;
+        using var clip = context.PushClip(new Rect(0, 0, Math.Max(1, Bounds.Width), Math.Max(1, Bounds.Height)));
+        var railHeight = Math.Max(1, Bounds.Height);
+        context.FillRectangle(new SolidColorBrush(Color.FromArgb(120, 12, 15, 18)),
+            new Rect(layout.Left, 0, layout.Right - layout.Left, railHeight));
+        for (var i = 0; i < tracks.Count; i++)
         {
-            var laneWidth = Math.Max(1, geometry.LaneWidth);
-            var laneX = geometry.TrackLeft + Math.Clamp(eval.Script.Lane, 0, Math.Max(0, session?.Document.KeyCount - 1 ?? 3)) * laneWidth;
-            context.FillRectangle(new SolidColorBrush(Color.FromArgb((byte)Math.Round(46 * eval.Envelope), 121, 184, 189)),
-                new Rect(laneX, 0, laneWidth, Bounds.Height));
+            var left = layout.Left + i * EventRailWidth;
+            var rect = new Rect(left + 1, 0, EventRailWidth - 2, railHeight);
+            context.DrawRectangle(new SolidColorBrush(Color.FromArgb(30, 180, 205, 215)),
+                new Pen(new SolidColorBrush(Color.Parse("#3A4A50")), 1), rect);
+            var number = new FormattedText($"{tracks[i].Index + 1}", CultureInfo.InvariantCulture,
+                FlowDirection.LeftToRight, new Typeface("Segoe UI", FontStyle.Normal, FontWeight.Bold), 9.5,
+                new SolidColorBrush(Color.Parse("#9FB0B6")));
+            context.DrawText(number, new Point(left + (EventRailWidth - number.Width) / 2.0, 2));
         }
-        var badgeText = $"{name} · 拍 {VividBeatPoint.FormatDisplay(eval.Script.StartBeat)}→{VividBeatPoint.FormatDisplay(eval.Script.EndBeat)} · {eval.NowMs / 1000.0:0.00}s/{(eval.EndMs - eval.StartMs) / 1000.0:0.00}s · 强度 {eval.Envelope * 100:0}% · 幅度 {eval.Script.Amplitude:0.##} · 时间 {eval.Script.Time:0.##}s · 恢复 {eval.Script.Restore:0.##}s · 曲线 {eval.Script.Curve}";
-        var badge = new FormattedText(badgeText, CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
-            new Typeface("Microsoft YaHei UI"), 10.5, new SolidColorBrush(Color.Parse("#E8F6FF")));
-        var badgeRect = new Rect(geometry.GridLeft + 8, 8, Math.Min(Math.Max(1, Bounds.Width - 16), badge.Width + 14), 22);
-        context.FillRectangle(new SolidColorBrush(Color.FromArgb(205, 18, 24, 28)), badgeRect, 4);
-        using (context.PushClip(badgeRect))
-            context.DrawText(badge, new Point(badgeRect.X + 7, badgeRect.Y + 3));
+        foreach (var ev in vivid.Events)
+        {
+            if (ev.Hidden) continue;
+            var slot = -1;
+            for (var i = 0; i < tracks.Count; i++)
+                if (tracks[i].Index == ev.Track) { slot = i; break; }
+            if (slot < 0) continue;
+            DrawEventMarker(context, geometry, ev, layout.Left + slot * EventRailWidth + EventRailWidth / 2.0);
+        }
+        if (eventDrafting)
+        {
+            var slot = -1;
+            for (var i = 0; i < tracks.Count; i++)
+                if (tracks[i].Index == eventDraftTrack) { slot = i; break; }
+            if (slot >= 0)
+            {
+                var cx = layout.Left + slot * EventRailWidth + EventRailWidth / 2.0;
+                var start = Math.Min(eventDraftStartBeat, eventDraftCurrentBeat);
+                var end = Math.Max(eventDraftStartBeat, eventDraftCurrentBeat);
+                var y1 = YAtBeat(start, geometry);
+                var y2 = YAtBeat(end, geometry);
+                var color = EventTypeColor(eventPlacementType);
+                if (end - start <= 0.125)
+                {
+                    var y = YAtBeat(eventDraftStartBeat, geometry);
+                    context.DrawEllipse(new SolidColorBrush(color), new Pen(Brushes.White, 1.4), new Point(cx, y), 5, 5);
+                }
+                else
+                {
+                    var top = Math.Min(y1, y2);
+                    var rect = new Rect(cx - 6, top, 12, Math.Max(3, Math.Abs(y2 - y1)));
+                    context.DrawRectangle(new SolidColorBrush(Color.FromArgb(110, color.R, color.G, color.B)),
+                        new Pen(new SolidColorBrush(color), 1.4, new DashStyle([3.0, 2.0], 0)), rect, 3, 3);
+                }
+            }
+        }
+    }
+
+    private void DrawEventMarker(DrawingContext context, TimelineGeometry geometry, VividEvent ev, double cx)
+    {
+        var color = EventTypeColor(ev.Type);
+        var selected = ev.Id == selectedEventId;
+        var y1 = YAtBeat(ev.StartBeat, geometry);
+        var y2 = YAtBeat(ev.Range ? ev.EndBeat : ev.StartBeat, geometry);
+        var glyph = new FormattedText(EventTypeGlyph(ev.Type), CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
+            new Typeface("Microsoft YaHei UI", FontStyle.Normal, FontWeight.Bold), 9.5, Brushes.White);
+        if (!ev.Range)
+        {
+            var size = selected ? 9.0 : 8.0;
+            var diamond = new StreamGeometry();
+            using (var g = diamond.Open())
+            {
+                g.BeginFigure(new Point(cx, y1 - size), true);
+                g.LineTo(new Point(cx + size, y1));
+                g.LineTo(new Point(cx, y1 + size));
+                g.LineTo(new Point(cx - size, y1));
+                g.EndFigure(true);
+            }
+            context.DrawGeometry(new SolidColorBrush(color),
+                new Pen(selected ? Brushes.White : new SolidColorBrush(Color.Parse("#0E1215")), selected ? 1.8 : 1), diamond);
+            context.DrawText(glyph, new Point(cx - glyph.Width / 2.0, y1 - glyph.Height / 2.0));
+            return;
+        }
+        var top = Math.Min(y1, y2);
+        var height = Math.Max(12, Math.Abs(y2 - y1));
+        var rect = new Rect(cx - 8, top, 16, height);
+        context.DrawRectangle(new SolidColorBrush(Color.FromArgb((byte)(selected ? 215 : 150), color.R, color.G, color.B)),
+            new Pen(selected ? Brushes.White : new SolidColorBrush(color), selected ? 1.8 : 1), rect, 3, 3);
+        context.DrawText(glyph, new Point(cx - glyph.Width / 2.0, top + (height - glyph.Height) / 2.0));
+    }
+
+    private bool TryHitEventRail(TimelineGeometry geometry, Point point, out int slot, out double beat)
+    {
+        slot = -1;
+        beat = 0;
+        var layout = EventRailLayout(geometry);
+        if (layout.Tracks.Count == 0) return false;
+        if (point.X < layout.Left || point.X > layout.Right) return false;
+        slot = Math.Clamp((int)((point.X - layout.Left) / EventRailWidth), 0, layout.Tracks.Count - 1);
+        beat = Math.Max(0, PointerToNoteBeat(point.Y).Value);
+        return true;
+    }
+
+    private VividEvent? HitTestEventMarker(TimelineGeometry geometry, Point point, int slot)
+    {
+        var tracks = VisibleEventTracks();
+        if (session?.Document.Vivid is not { } vivid || slot < 0 || slot >= tracks.Count) return null;
+        var trackIndex = tracks[slot].Index;
+        VividEvent? best = null;
+        var bestDistance = double.MaxValue;
+        foreach (var ev in vivid.Events)
+        {
+            if (ev.Hidden || ev.Track != trackIndex) continue;
+            var y1 = YAtBeat(ev.StartBeat, geometry);
+            var y2 = YAtBeat(ev.Range ? ev.EndBeat : ev.StartBeat, geometry);
+            var top = Math.Min(y1, y2) - 8;
+            var bottom = Math.Max(y1, y2) + 8;
+            if (point.Y < top || point.Y > bottom) continue;
+            var distance = Math.Min(Math.Abs(point.Y - y1), Math.Abs(point.Y - y2));
+            if (ev.Range && point.Y >= Math.Min(y1, y2) && point.Y <= Math.Max(y1, y2)) distance = 0;
+            if (distance < bestDistance)
+            {
+                bestDistance = distance;
+                best = ev;
+            }
+        }
+        return best;
+    }
+
+    private bool CanEditEvents(string operation)
+    {
+        if (session == null) return false;
+        if (session.IsReadOnly || !session.CanEditTiming)
+        {
+            StatusChanged?.Invoke(this, $"当前谱面没有编辑事件轨道的 Timing 权限（{operation}）。");
+            return false;
+        }
+        return true;
+    }
+
+    private void HandleEventRailPointer(PointerPressedEventArgs eventArgs, int slot, double beat)
+    {
+        if (session == null || session.Document.Vivid is not { } vivid) return;
+        var pointer = eventArgs.GetCurrentPoint(this);
+        var geometry = GetGeometry(session.Document.KeyCount);
+        var hit = HitTestEventMarker(geometry, eventArgs.GetPosition(this), slot);
+        if (pointer.Properties.IsRightButtonPressed)
+        {
+            if (hit != null) DeleteEventById(hit.Id);
+            return;
+        }
+        if (!pointer.Properties.IsLeftButtonPressed) return;
+        if (hit != null)
+        {
+            selectedEventId = hit.Id;
+            EventSelected?.Invoke(this, hit.Id);
+            StatusChanged?.Invoke(this, DescribeEvent(hit));
+            InvalidateVisual();
+            return;
+        }
+        if (!eventPlacementEnabled)
+        {
+            StatusChanged?.Invoke(this, "事件轨道：在 Timing → 事件轨道 勾选「在时间轴上点击/拖动放置事件」，或点击已有事件选中。");
+            return;
+        }
+        if (!CanEditEvents("放置事件")) return;
+        var tracks = vivid.EffectiveEventTracks();
+        if (slot < 0 || slot >= tracks.Count) return;
+        eventDrafting = true;
+        eventDraftTrack = tracks[slot].Index;
+        eventDraftStartBeat = beat;
+        eventDraftCurrentBeat = beat;
+        CaptureInteraction(eventArgs.Pointer, MouseButton.Left, eventArgs.GetPosition(this), useEdgeScroll: false);
+        StatusChanged?.Invoke(this, "事件轨道：拖动创建事件区间，单击创建事件点（Esc 取消）。");
+        InvalidateVisual();
+    }
+
+    private void FinishEventDraft()
+    {
+        if (!eventDrafting) return;
+        eventDrafting = false;
+        ReleaseInteractionCapture();
+        if (session == null || !CanEditEvents("放置事件")) { InvalidateVisual(); return; }
+        var start = Math.Min(eventDraftStartBeat, eventDraftCurrentBeat);
+        var end = Math.Max(eventDraftStartBeat, eventDraftCurrentBeat);
+        var isRange = end - start > 0.125;
+        var type = VividEventTypes.Normalize(eventPlacementType);
+        var ev = new VividEvent
+        {
+            Id = Guid.NewGuid().ToString("N"),
+            Track = eventDraftTrack,
+            Type = type,
+            Range = isRange,
+            Amplitude = eventPlacementAmplitude,
+            Lane = type == VividEventTypes.LaneSpeed && eventPlacementLane < 0 ? 0 : eventPlacementLane
+        };
+        ev.SetStartBeat(start);
+        ev.SetEndBeat(isRange ? end : start);
+        ev.Normalize();
+        session.Mutate(doc => doc.Vivid?.Events.Add(ev.Clone()));
+        selectedEventId = ev.Id;
+        EventSelected?.Invoke(this, ev.Id);
+        StatusChanged?.Invoke(this, (isRange ? "已创建事件区间：" : "已创建事件点：") + DescribeEvent(ev));
+        InvalidateVisual();
+    }
+
+    private void CancelEventDraft()
+    {
+        if (!eventDrafting) return;
+        eventDrafting = false;
+        ReleaseInteractionCapture();
+        StatusChanged?.Invoke(this, "已取消事件放置");
+        InvalidateVisual();
+    }
+
+    private void DeleteEventById(string id)
+    {
+        if (session == null) return;
+        if (!CanEditEvents("删除事件")) return;
+        var removed = 0;
+        session.Mutate(doc =>
+        {
+            var list = doc.Vivid?.Events;
+            if (list != null) removed = list.RemoveAll(ev => ev.Id == id);
+        });
+        if (removed == 0)
+        {
+            StatusChanged?.Invoke(this, "该事件已不存在");
+            return;
+        }
+        if (selectedEventId == id)
+        {
+            selectedEventId = null;
+            EventSelected?.Invoke(this, "");
+        }
+        StatusChanged?.Invoke(this, "已删除事件（右键事件可删除）");
+        InvalidateVisual();
+    }
+
+    private string DescribeEvent(VividEvent ev)
+    {
+        var beats = ev.Range
+            ? $"拍 {VividBeatPoint.FormatDisplay(ev.StartBeat)} → {VividBeatPoint.FormatDisplay(ev.EndBeat)}"
+            : $"拍 {VividBeatPoint.FormatDisplay(ev.StartBeat)}";
+        var target = ev.Lane < 0 ? "全部轨道" : $"轨道 {ev.Lane + 1}";
+        var extra = ev.Type == VividEventTypes.LaneSpeed ? $" · ×{ev.Amplitude:0.##}"
+            : ev.Type == VividEventTypes.NoteShake ? $" · 强度 {ev.Amplitude:0.#}px" : "";
+        return $"事件轨道 {ev.Track + 1} · {beats} · {(ev.Range ? "区间" : "点")} · {ev.Type} · {target}{extra}";
+    }
+
+    /// <summary>Real-time note visibility state at the current playhead (red line) for one lane.</summary>
+    private bool IsNoteHiddenByEvents(double playheadBeat, int lane)
+    {
+        if (session?.Document is not { IsVivid4Ksp: true, Vivid: { Events.Count: > 0 } vivid }) return false;
+        return VividEventEvaluator.IsNoteHidden(vivid.Events, playheadBeat, lane);
+    }
+
+    /// <summary>Animated note jitter at the current playhead (advances with playback).</summary>
+    private IDisposable? PushEventShakeTransform(DrawingContext context, ChartNote note, int lane)
+    {
+        if (session?.Document is not { IsVivid4Ksp: true, Vivid: { Events.Count: > 0 } vivid }) return null;
+        var offset = VividEventEvaluator.ShakeOffsetPx(vivid.Events, CurrentBeat, lane, note.Beat.Value);
+        return Math.Abs(offset) < 0.05 ? null : context.PushTransform(Matrix.CreateTranslation(offset, 0));
+    }
+
+    private IDisposable? PushEventLaneSpeedTransform(DrawingContext context, TimelineGeometry geometry, int lane)
+    {
+        if (session?.Document is not { IsVivid4Ksp: true, Vivid: { Events.Count: > 0 } vivid }) return null;
+        if (lane < 0 || lane > 19) return null;
+        var factor = VividEventEvaluator.LaneSpeedFactor(vivid.Events, lane, CurrentBeat);
+        if (Math.Abs(factor - 1.0) < 0.002) return null;
+        var laneLeft = geometry.TrackLeft + lane * geometry.LaneWidth;
+        var clip = context.PushClip(new Rect(laneLeft, 0, Math.Max(1, geometry.LaneWidth), Math.Max(1, Bounds.Height)));
+        var cx = laneLeft + geometry.LaneWidth / 2.0;
+        var cy = geometry.JudgementY;
+        var effect = context.PushTransform(
+            Matrix.CreateTranslation(-cx, -cy) *
+            Matrix.CreateScale(1, factor) *
+            Matrix.CreateTranslation(cx, cy));
+        return new CombinedPushScope(clip, effect);
     }
 
     private sealed class CombinedPushScope(IDisposable first, IDisposable second) : IDisposable
@@ -10974,273 +11519,6 @@ public sealed class TimelineSurface : Control
             second.Dispose();
             first.Dispose();
         }
-    }
-
-    private readonly record struct SingleLaneScriptTransform(
-        int Lane, bool Freeze, double AnchorBeat, double Envelope, double Amplitude);
-
-    private static SingleLaneScriptTransform? SingleLaneScriptFrom(ScriptEffectEval? eval)
-    {
-        if (eval == null) return null;
-        var type = eval.Script.Type;
-        if (type.Contains("单轨静止", StringComparison.Ordinal))
-            return new SingleLaneScriptTransform(Math.Clamp(eval.Script.Lane, 0, 19), true, eval.Script.StartBeat, eval.Envelope, 1.0);
-        if (type.Contains("单轨变速", StringComparison.Ordinal))
-            return new SingleLaneScriptTransform(Math.Clamp(eval.Script.Lane, 0, 19), false, eval.Script.StartBeat, eval.Envelope, eval.Script.Amplitude);
-        return null;
-    }
-
-    private IDisposable? PushSingleLaneScriptTransform(DrawingContext context, TimelineGeometry geometry, int lane,
-        SingleLaneScriptTransform? transform)
-    {
-        if (transform == null || lane != transform.Value.Lane || transform.Value.Envelope <= 0.0005) return null;
-        var laneLeft = geometry.TrackLeft + lane * geometry.LaneWidth;
-        var clip = context.PushClip(new Rect(laneLeft, 0, Math.Max(1, geometry.LaneWidth), Math.Max(1, Bounds.Height)));
-        IDisposable effect;
-        if (transform.Value.Freeze)
-        {
-            // +Y translation cancels the upward scroll of this lane's notes; the
-            // envelope fades the freeze in/out smoothly with 时间/恢复.
-            var shift = (CurrentBeat - transform.Value.AnchorBeat) * EffectivePixelsPerBeat * transform.Value.Envelope;
-            effect = context.PushTransform(Matrix.CreateTranslation(0, shift));
-        }
-        else
-        {
-            // 单轨变速: zoom the lane's notes around the judgement line so that one
-            // lane visibly scrolls faster/slower while every other lane stays put.
-            var factor = 1.0 + (Math.Clamp(transform.Value.Amplitude, 0.1, 4.0) - 1.0) * transform.Value.Envelope;
-            if (Math.Abs(factor - 1.0) < 0.001)
-            {
-                clip.Dispose();
-                return null;
-            }
-            var cx = laneLeft + geometry.LaneWidth / 2.0;
-            var cy = geometry.JudgementY;
-            effect = context.PushTransform(
-                Matrix.CreateTranslation(-cx, -cy) *
-                Matrix.CreateScale(1, factor) *
-                Matrix.CreateTranslation(cx, cy));
-        }
-        return new CombinedPushScope(clip, effect);
-    }
-
-    /// <summary>
-    /// Fast real pixel filter for 滤镜:黑白/反色/霓虹. Renders the scene offscreen
-    /// once, copies pixels into a WriteableBitmap, applies the colour matrix in
-    /// place (no PNG encode/decode, no Skia round-trip), then composites with the
-    /// envelope as opacity. Keeps script preview smooth even during playback.
-    /// </summary>
-    private void DrawFilteredScriptLayer(DrawingContext context, TimelineGeometry geometry, ScriptEffectEval eval)
-    {
-        if (!IsScriptFilterEffect(eval.Script.Type) || eval.Envelope <= 0.002) return;
-        if (Bounds.Width < 2 || Bounds.Height < 2) return;
-        var pixelWidth = Math.Max(1, (int)Math.Ceiling(Bounds.Width));
-        var pixelHeight = Math.Max(1, (int)Math.Ceiling(Bounds.Height));
-        try
-        {
-            using var offscreen = new RenderTargetBitmap(new PixelSize(pixelWidth, pixelHeight), new Vector(96, 96));
-            using (var offscreenContext = offscreen.CreateDrawingContext(true))
-                RenderScene(offscreenContext, eval, includeScriptOverlay: false);
-            using var filtered = new WriteableBitmap(new PixelSize(pixelWidth, pixelHeight), new Vector(96, 96),
-                PixelFormat.Bgra8888, AlphaFormat.Premul);
-            using (var framebuffer = filtered.Lock())
-            {
-                offscreen.CopyPixels(framebuffer);
-                var matrix = ScriptFilterMatrix(eval.Script);
-                var stride = framebuffer.RowBytes;
-                var row = new byte[pixelWidth * 4];
-                for (var y = 0; y < pixelHeight; y++)
-                {
-                    var address = IntPtr.Add(framebuffer.Address, y * stride);
-                    Marshal.Copy(address, row, 0, row.Length);
-                    for (var x = 0; x < row.Length; x += 4)
-                    {
-                        var b = row[x];
-                        var g = row[x + 1];
-                        var r = row[x + 2];
-                        row[x + 2] = (byte)Math.Clamp((int)(matrix[0] * r + matrix[1] * g + matrix[2] * b + matrix[4]), 0, 255);
-                        row[x + 1] = (byte)Math.Clamp((int)(matrix[5] * r + matrix[6] * g + matrix[7] * b + matrix[9]), 0, 255);
-                        row[x] = (byte)Math.Clamp((int)(matrix[10] * r + matrix[11] * g + matrix[12] * b + matrix[14]), 0, 255);
-                    }
-                    Marshal.Copy(row, 0, address, row.Length);
-                }
-            }
-            using (context.PushOpacity(eval.Envelope))
-                context.DrawImage(filtered, new Rect(0, 0, pixelWidth, pixelHeight),
-                    new Rect(0, 0, Bounds.Width, Bounds.Height));
-        }
-        catch
-        {
-            // Filter preview must never break timeline rendering or crash playback.
-        }
-    }
-
-    // SkSL runtime shader for 整体发光: samples the offscreen scene, extracts
-    // bright areas with a soft 5x5 halo and returns an additive glow layer.
-    private static readonly Lazy<SKRuntimeEffect?> GlowShaderEffect = new(() =>
-        SKRuntimeEffect.CreateShader(
-            """
-            uniform shader image;
-            uniform float2 texel;
-            uniform float3 glowColor;
-            uniform float strength;
-            half4 main(float2 coord) {
-                half3 sum = half3(0.0);
-                float wsum = 0.0;
-                for (int j = -2; j <= 2; j++) {
-                    for (int i = -2; i <= 2; i++) {
-                        float2 off = float2(float(i), float(j)) * texel;
-                        half4 s = image.eval(coord + off);
-                        float l = dot(s.rgb, half3(0.2126, 0.7152, 0.0722));
-                        float w = exp(-0.28 * float(i * i + j * j));
-                        float bright = smoothstep(0.30, 0.92, l);
-                        sum += s.rgb * w * (0.35 + 0.95 * bright);
-                        wsum += w;
-                    }
-                }
-                half3 blur = sum / max(wsum, 0.0001);
-                half3 glow = blur * glowColor * strength * 1.5;
-                float alpha = saturate(dot(glow, half3(0.2126, 0.7152, 0.0722)));
-                half3 premul = min(glow, half3(alpha));
-                return half4(premul, alpha);
-            }
-            """, out _));
-
-    private void DrawGlowShaderOverlay(DrawingContext context, TimelineGeometry geometry, ScriptEffectEval eval)
-    {
-        var w = Math.Max(1, Bounds.Width);
-        var h = Math.Max(1, Bounds.Height);
-        var glowColor = VividNoteVisuals.ParseColor(eval.Script.Color) ?? Colors.White;
-        var amplitude = (float)Math.Clamp(eval.Script.Amplitude, 0.1, 3.0);
-        var strength = (float)Math.Clamp(eval.Envelope, 0, 1) * amplitude * 1.25f;
-        try
-        {
-            var effect = GlowShaderEffect.Value;
-            if (effect != null && strength > 0.002f)
-            {
-                // Render the scene to a low-resolution offscreen Skia surface;
-                // glow is naturally blurry, so half/third resolution is enough
-                // and keeps the 5x5 shader fast during playback.
-                var scale = 0.4;
-                var pw = Math.Max(8, (int)Math.Ceiling(w * scale));
-                var ph = Math.Max(8, (int)Math.Ceiling(h * scale));
-                using var offscreen = new RenderTargetBitmap(new PixelSize(pw, ph), new Vector(96, 96));
-                using (var offctx = offscreen.CreateDrawingContext(true))
-                {
-                    using (offctx.PushTransform(Matrix.CreateScale(scale, scale)))
-                        RenderScene(offctx, eval, includeScriptOverlay: false);
-                }
-                using var source = new SKBitmap(new SKImageInfo(pw, ph, SKColorType.Bgra8888, SKAlphaType.Premul));
-                using (var temp = new WriteableBitmap(new PixelSize(pw, ph), new Vector(96, 96),
-                           PixelFormat.Bgra8888, AlphaFormat.Premul))
-                {
-                    using (var fb = temp.Lock())
-                    {
-                        var row = new byte[pw * 4];
-                        for (var y = 0; y < ph; y++)
-                        {
-                            Marshal.Copy(IntPtr.Add(fb.Address, y * fb.RowBytes), row, 0, row.Length);
-                            Marshal.Copy(row, 0, IntPtr.Add(source.GetPixels(), y * source.RowBytes), row.Length);
-                        }
-                    }
-                }
-                using var sourceImage = SKImage.FromBitmap(source);
-                using var imageShader = sourceImage.ToShader();
-                using var uniforms = new SKRuntimeEffectUniforms(effect);
-                uniforms["texel"] = new float[] { 2.2f / pw, 2.2f / ph };
-                uniforms["glowColor"] = new float[] { glowColor.R / 255f, glowColor.G / 255f, glowColor.B / 255f };
-                uniforms["strength"] = strength;
-                using var children = new SKRuntimeEffectChildren(effect);
-                children["image"] = imageShader;
-                using var shader = effect.ToShader(uniforms, children);
-                if (shader == null) return;
-                using var surface = SKSurface.Create(new SKImageInfo(pw, ph, SKColorType.Bgra8888, SKAlphaType.Premul));
-                if (surface == null) return;
-                using (var paint = new SKPaint { Shader = shader, IsAntialias = false })
-                    surface.Canvas.DrawRect(SKRect.Create(pw, ph), paint);
-                using var result = new SKBitmap(new SKImageInfo(pw, ph, SKColorType.Bgra8888, SKAlphaType.Premul));
-                if (!surface.ReadPixels(result.Info, result.GetPixels(), result.RowBytes, 0, 0)) return;
-                using var output = new WriteableBitmap(new PixelSize(pw, ph), new Vector(96, 96),
-                    PixelFormat.Bgra8888, AlphaFormat.Premul);
-                using (var fb = output.Lock())
-                {
-                    var row = new byte[pw * 4];
-                    for (var y = 0; y < ph; y++)
-                    {
-                        Marshal.Copy(IntPtr.Add(result.GetPixels(), y * result.RowBytes), row, 0, row.Length);
-                        Marshal.Copy(row, 0, IntPtr.Add(fb.Address, y * fb.RowBytes), row.Length);
-                    }
-                }
-                context.DrawImage(output, new Rect(0, 0, pw, ph), new Rect(0, 0, w, h));
-                return;
-            }
-        }
-        catch
-        {
-            // Fall through to the cheap veil so a missing SkSL feature never
-            // breaks timeline rendering.
-        }
-        var fallbackAlpha = (byte)Math.Clamp((int)Math.Round(55.0 * amplitude * eval.Envelope), 0, 160);
-        context.FillRectangle(new SolidColorBrush(Color.FromArgb(fallbackAlpha, glowColor.R, glowColor.G, glowColor.B)),
-            new Rect(0, 0, w, h));
-    }
-
-    private static float[] ScriptFilterMatrix(VividFlavorScript script)
-    {
-        var type = script.Type;
-        if (type.Contains("颜色滤镜", StringComparison.Ordinal))
-        {
-            var c = VividNoteVisuals.ParseColor(script.Color) ?? Color.Parse("#FF9A2E");
-            var strength = (float)Math.Clamp(script.Amplitude, 0.05, 2.0);
-            // Multiply-tint toward the chosen colour, lerped from identity by amplitude.
-            var rr = 1f + ((c.R / 255f * 1.35f) - 1f) * strength;
-            var gg = 1f + ((c.G / 255f * 1.35f) - 1f) * strength;
-            var bb = 1f + ((c.B / 255f * 1.35f) - 1f) * strength;
-            var lift = 18f * strength;
-            return
-            [
-                rr, 0, 0, 0, lift,
-                0, gg, 0, 0, lift * 0.75f,
-                0, 0, bb, 0, lift * 0.65f,
-                0, 0, 0, 1, 0
-            ];
-        }
-        return ScriptFilterMatrix(type);
-    }
-
-    private static float[] ScriptFilterMatrix(string type)
-    {
-        if (type.Contains("反色", StringComparison.Ordinal))
-        {
-            return
-            [
-                -1, 0, 0, 0, 255,
-                 0, -1, 0, 0, 255,
-                 0, 0, -1, 0, 255,
-                 0, 0, 0, 1, 0
-            ];
-        }
-        if (type.Contains("霓虹", StringComparison.Ordinal))
-        {
-            const float saturation = 1.75f;
-            const float bias = 14f;
-            var inv = 1f - saturation;
-            var r = 0.2126f * inv; var g = 0.7152f * inv; var b = 0.0722f * inv;
-            return
-            [
-                r + saturation, g, b, 0, bias,
-                r, g + saturation, b, 0, bias * 0.5f,
-                r, g, b + saturation, 0, bias * 1.6f,
-                0, 0, 0, 1, 0
-            ];
-        }
-        return
-        [
-            0.2126f, 0.7152f, 0.0722f, 0, 0,
-            0.2126f, 0.7152f, 0.0722f, 0, 0,
-            0.2126f, 0.7152f, 0.0722f, 0, 0,
-            0, 0, 0, 1, 0
-        ];
     }
 
     private static IBrush? VividGradientBrush(ChartNote note, double alphaScale = 1.0, bool reverse = false)
@@ -11519,17 +11797,21 @@ public sealed class TimelineSurface : Control
             orderedNotes = notes.Where(n => !n.VividBackground && n.EndBeat.HasValue)
                 .Concat(notes.Where(n => !n.VividBackground && !n.EndBeat.HasValue));
         }
-        var singleLaneFreeze = SingleLaneScriptFrom(ActiveScriptEffect());
         foreach (var note in orderedNotes)
         {
             if (session.Document.IsVivid4Ksp && note.VividBackground) continue;
             if (hiddenGroups.Contains(note.Group)) continue;
             if (!IsOobNoteVisible(note)) continue;
             if (erasingStroke && erasedNoteIds.Contains(note.Id)) continue;
-            // 单轨静止: notes on the chosen lane are counter-scrolled so they keep
-            // the same screen position while all other lanes continue to scroll.
-            using var freezeScope = PushSingleLaneScriptTransform(context, geometry,
-                ProEditorWorkspaceGeometry.GetColumn(note), singleLaneFreeze);
+            var eventLane = ProEditorWorkspaceGeometry.GetColumn(note);
+            // 事件轨道（MDT 式实时状态）：visibility / lane speed / shake 全部按
+            // 当前红线（播放头）拍求值——红线跨过事件点即改变状态，区间仅在红线
+            // 位于其中时生效，播放时逐帧刷新。
+            if (IsNoteHiddenByEvents(CurrentBeat, eventLane)) continue;
+            // 单轨变速：事件激活期间该轨音符绕判定线缩放（真实滚动倍率的近似）。
+            using var laneSpeedScope = PushEventLaneSpeedTransform(context, geometry, eventLane);
+            // note抖动：整颗 Note 水平抖动（含无缝音弧链），随播放头连续摆动。
+            using var shakeScope = PushEventShakeTransform(context, note, eventLane);
             // While extending an existing polyline, the draft renders its whole
             // path; hiding the document copy avoids drawing it twice.
             if (rmSlideDrafting && rmSlideDraftEditingId == note.Id) continue;
@@ -13792,7 +14074,7 @@ public sealed class TimelineSurface : Control
                 column++;
             }
             columnSpans[column].Add((item.SpanTop, item.SpanBottom));
-            var left = geometry.TrackRight + 10 + column * columnStep;
+            var left = Math.Max(geometry.TrackRight, EventRailRight(geometry)) + 10 + column * columnStep;
             if (left + item.Width > Bounds.Width - 2)
                 left = Math.Max(2, Bounds.Width - item.Width - 2);
             visibleVsmEffectMarkers.Add((
@@ -14232,7 +14514,9 @@ public sealed class TimelineSurface : Control
     private TimelineGeometry GetGeometry(int keyCount)
     {
         keyCount = Math.Clamp(keyCount, 1, 20);
-        var available = Math.Max(120, Bounds.Width - TimingRailWidth - 28);
+        var eventTrackCount = VisibleEventTracks().Count;
+        var eventRailReserve = eventTrackCount > 0 ? eventTrackCount * EventRailWidth + EventRailGap : 0;
+        var available = Math.Max(120, Bounds.Width - TimingRailWidth - 28 - eventRailReserve);
         var oobLeft = 0;
         var oobRight = 0;
         var viewDistancePercent = 0;
@@ -14257,9 +14541,9 @@ public sealed class TimelineSurface : Control
         var laneWidth = Math.Min(gridLaneWidth * distanceScale, available / totalColumns);
         var trackWidth = laneWidth * keyCount;
         var totalWidth = laneWidth * totalColumns;
-        var centeredTrackLeft = Math.Max(TimingRailWidth, (Bounds.Width - totalWidth) / 2 + oobLeft * laneWidth);
-        if (centeredTrackLeft + trackWidth + oobRight * laneWidth > Bounds.Width)
-            centeredTrackLeft = Math.Max(TimingRailWidth, Bounds.Width - (keyCount + oobRight) * laneWidth);
+        var centeredTrackLeft = Math.Max(TimingRailWidth, (Bounds.Width - totalWidth - eventRailReserve) / 2 + oobLeft * laneWidth);
+        if (centeredTrackLeft + trackWidth + oobRight * laneWidth + eventRailReserve > Bounds.Width)
+            centeredTrackLeft = Math.Max(TimingRailWidth, Math.Max(0, Bounds.Width - (keyCount + oobRight) * laneWidth - eventRailReserve));
         if (centeredTrackLeft + trackWidth > Bounds.Width)
             centeredTrackLeft = Math.Max(TimingRailWidth, Bounds.Width - trackWidth);
         var minimumMainOffset = TimingRailWidth - trackWidth + laneWidth - centeredTrackLeft;
@@ -14428,7 +14712,7 @@ public sealed class TimelineSurface : Control
                 var y2 = YAtBeat((arc.EndBeat ?? arc.Beat).Value, geometry);
                 var halfWidth = Math.Max(5, arcStyle.SdvxWidthLanes / Math.Max(1, geometry.KeyCount) * trackWidth * 0.5);
                 double arcDistance;
-                if (arc.VividType == 22)
+                if (arc.VividType == 22 || (arc.VividType == 20 && arcStyle.SdvxCurveType != "B"))
                 {
                     var curve = new List<Point> { new(x1, y1) };
                     AppendArciveCurvePoints(curve, new Point(x1, y1), new Point(x2, y2), arcStyle.SdvxCurveType);
@@ -14596,6 +14880,23 @@ public sealed class TimelineSurface : Control
             session.SnapDivision,
             noteHeight,
             EffectivePixelsPerBeat);
+    }
+
+    /// <summary>
+    /// 0.2.8: Y position used to draw / hit-test a RM polyline.
+    /// In 细线外观 the polyline is painted directly on the beat line: the note
+    /// anchor offset (贴在线上 / 格内靠下 shift notes upward so they leave a
+    /// small daylight gap above the line) is subtracted, so thin lines meet the
+    /// beat lines without any seam. The default green look keeps the existing
+    /// anchored position untouched.
+    /// </summary>
+    private double RmSlideYAtBeat(BeatPosition beat, TimelineGeometry geometry)
+    {
+        if (!rmSlideThinStyle || session == null) return NoteYAtBeat(beat, geometry);
+        var offset = TimelinePlacementGeometry.NoteAnchorBeatOffset(
+            noteAnchor, session.SnapDivision, noteHeight, EffectivePixelsPerBeat);
+        if (Math.Abs(offset) < 1e-9) return NoteYAtBeat(beat, geometry);
+        return NoteYAtBeat(BeatPosition.FromDouble(Math.Max(0, beat.Value - offset)), geometry);
     }
 
     private double NoteYAtBeat(

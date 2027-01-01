@@ -227,15 +227,18 @@ public static class ChartValidator
             }
             else if (note.RmKind == RmNoteKind.Slide && note.RmSlidePoints is { Count: > 0 } points)
             {
+                var slideOob = document.Metadata.RmSlideOutOfBoundsEnabled;
                 for (var index = 0; index < points.Count; index++)
                 {
-                    if (points[index].X is >= RmFreeRules.MinX and <= RmFreeRules.MaxX) continue;
+                    if (RmFreeRules.IsSlideXAllowed(points[index].X, slideOob)) continue;
                     issues.Add(new ChartIssue(
                         ChartIssueKind.OutOfBounds,
                         RmBeatBridge.ToBeatPosition(points[index].Beat),
                         lane,
                         [note.Id],
-                        $"折线第 {index + 1} 个折点 X={points[index].X} 超出 0–255 轨道边界"));
+                        slideOob
+                            ? $"折线第 {index + 1} 个折点 X={points[index].X} 超出折线超界允许范围（{RmFreeRules.SlideOobMinX}–{RmFreeRules.SlideOobMaxX}）"
+                            : $"折线第 {index + 1} 个折点 X={points[index].X} 超出 0–255 轨道边界"));
                 }
             }
         }

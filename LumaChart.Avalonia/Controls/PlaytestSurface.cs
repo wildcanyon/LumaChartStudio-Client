@@ -438,7 +438,22 @@ public sealed class PlaytestSurface : Control
         return vsmEndByNote.TryGetValue(note, out var value) ? value : vsmScroll.PositionAtMs(note.EndMilliseconds);
     }
 
-    private double VsmLaneMultiplier(int lane) => renderState?.LaneScrollMultiplier(lane) ?? 1;
+    private double VsmLaneMultiplier(int lane)
+    {
+        var multiplier = renderState?.LaneScrollMultiplier(lane) ?? 1;
+        var events = EventTrackEvents();
+        if (events != null)
+            multiplier *= VividEventEvaluator.LaneSpeedFactor(events, lane, EventPlayheadBeat());
+        return multiplier;
+    }
+
+    /// <summary>事件轨道 events for the playtest document (null when none).</summary>
+    private IReadOnlyList<VividEvent>? EventTrackEvents() =>
+        session?.Document is { IsVivid4Ksp: true, Vivid: { Events.Count: > 0 } vivid } ? vivid.Events : null;
+
+    /// <summary>Playhead beat of the playtest clock: event effects are evaluated live per frame.</summary>
+    private double EventPlayheadBeat() =>
+        session == null ? 0 : session.TimingMap.MillisecondsToBeat(currentMilliseconds).Value;
 
     /// <summary>
     /// MalodyV/vivid's 4KSP beat (horizontal jitter) formula, recovered from
@@ -592,18 +607,30 @@ public sealed class PlaytestSurface : Control
             WindowsPlaytestScrollVelocityPolicy.PixelsPerScrollBeat(scrollSpeed, baseBpm);
         CollectVisible(height, visibleNotes);
         var state = renderState;
+        // 事件轨道 (MDT-style real-time state): visibility / lane speed / note shake
+        // are evaluated at the playtest playhead every frame, so crossing an event
+        // changes the picture immediately (same rules as the editor timeline).
+        var eventEvents = EventTrackEvents();
+        var eventBeat = eventEvents == null ? 0 : EventPlayheadBeat();
         // 4KSP: long notes are painted first so bumpers stay above hold heads/tails.
         IEnumerable<PlaytestRuntimeNote> orderedNotes = session?.Document.IsVivid4Ksp == true
             ? visibleNotes.Where(n => n.IsHold).Concat(visibleNotes.Where(n => !n.IsHold))
             : visibleNotes;
         foreach (var note in orderedNotes)
         {
+            if (eventEvents != null && VividEventEvaluator.IsNoteHidden(eventEvents, eventBeat, note.Lane)) continue;
             if (state is { HasDrawDistance: true } && state.DrawDistance > 0 && session != null)
             {
-                var laneMult = state.LaneScrollMultiplier(note.Lane);
+                var laneMult = VsmLaneMultiplier(note.Lane);
                 var headY = judgementY - (VsmStartScroll(note) - VsmNowScroll()) * pixelsPerBeat * laneMult + state.YOffset;
                 if (judgementY - headY > state.DrawDistance) continue;
             }
+            var shakeX = eventEvents == null
+                ? 0
+                : VividEventEvaluator.ShakeOffsetPx(eventEvents, eventBeat, note.Lane, note.Note.Beat.Value);
+            using var shakeScope = Math.Abs(shakeX) < 0.05
+                ? default
+                : context.PushTransform(Matrix.CreateTranslation(shakeX, 0));
             using (context.PushOpacity(state != null ? Math.Clamp(state.NoteAlpha, 0, 1) : 1))
                 DrawNote(context, note, origin, laneWidth, judgementY, pixelsPerBeat);
         }

@@ -10,6 +10,76 @@ public static class RmFreeRules
     public const int MinX = 0;
     public const int MaxX = 255;
 
+    /// <summary>
+    /// Extended X range a RM polyline may use when 折线超界 (RM slide out of
+    /// bounds) is enabled: one full track width beyond each edge of the 0..255
+    /// track. MalodyV reads these values and autoplays them (user-verified).
+    /// </summary>
+    public const int SlideOobMinX = -256;
+    public const int SlideOobMaxX = 511;
+    /// <summary>Sentinel for "RmX not set" — outside the extended slide range.</summary>
+    public const int RmXUnset = -1000;
+
+    /// <summary>UnknownData key carrying a RM polyline's 折线分组 colour (#RRGGBB).</summary>
+    public const string SlideColorKey = "luma_rm_color";
+    /// <summary>折线分组默认颜色：蓝。</summary>
+    public const string SlideGroupBlue = "#4C8DFF";
+    /// <summary>折线分组默认颜色：红。</summary>
+    public const string SlideGroupRed = "#FF5C5C";
+
+    /// <summary>Normalises a 折线分组 colour to "#RRGGBB" (alpha dropped); invalid input falls back to blue.</summary>
+    public static string NormalizeSlideColor(string? color)
+    {
+        var text = (color ?? string.Empty).Trim();
+        if (text.Length == 9 && text[0] == '#') text = "#" + text[3..];
+        if (text.Length == 7 && text[0] == '#')
+        {
+            var body = text[1..];
+            var ok = true;
+            foreach (var ch in body)
+            {
+                if (!Uri.IsHexDigit(ch)) { ok = false; break; }
+            }
+            if (ok) return "#" + body.ToUpperInvariant();
+        }
+        return SlideGroupBlue;
+    }
+
+    /// <summary>
+    /// Parses a user-entered 折线分组 colour code: "#RRGGBB", "RRGGBB", "#RGB"
+    /// shorthand, "#AARRGGBB" (alpha ignored) or "0xRRGGBB". Returns the canonical
+    /// uppercase "#RRGGBB" on success; never falls back — use NormalizeSlideColor
+    /// for the lenient variant.
+    /// </summary>
+    public static bool TryNormalizeSlideColor(string? color, out string normalized)
+    {
+        normalized = SlideGroupBlue;
+        var text = (color ?? string.Empty).Trim();
+        if (text.StartsWith("0x", StringComparison.OrdinalIgnoreCase)) text = "#" + text[2..];
+        if (text.Length == 0) return false;
+        if (text[0] != '#') text = "#" + text;
+        if (text.Length == 4)
+            text = "#" + text[1] + text[1] + text[2] + text[2] + text[3] + text[3];
+        if (text.Length == 9) text = "#" + text[3..];
+        if (text.Length != 7) return false;
+        for (var i = 1; i < 7; i++)
+        {
+            if (!Uri.IsHexDigit(text[i])) return false;
+        }
+        normalized = "#" + text[1..].ToUpperInvariant();
+        return true;
+    }
+
+    /// <summary>True when the colour equals the red grouping preset.</summary>
+    public static bool IsSlideGroupRed(string? color) =>
+        string.Equals(NormalizeSlideColor(color), SlideGroupRed, StringComparison.OrdinalIgnoreCase);
+
+    public static int ClampSlideX(int x, bool allowOutOfBounds) =>
+        Math.Clamp(x, allowOutOfBounds ? SlideOobMinX : MinX, allowOutOfBounds ? SlideOobMaxX : MaxX);
+
+    public static bool IsSlideXAllowed(int x, bool allowOutOfBounds) =>
+        x >= (allowOutOfBounds ? SlideOobMinX : MinX) && x <= (allowOutOfBounds ? SlideOobMaxX : MaxX);
+
     public static readonly int[] SupportedKeyCounts = [4, 5, 6];
     public static readonly int[] GridDivisions = [4, 6, 8, 12, 16];
 
@@ -79,6 +149,47 @@ public static class RmFreeRules
     {
         var centers = LaneCenters(keyCount);
         return centers[Math.Clamp(lane, 0, centers.Length - 1)];
+    }
+
+    /// <summary>
+    /// Lane-centre X for an extended lane index (−keyCount..2·keyCount−1).
+    /// Official lanes 0..keyCount-1 keep their normal centres; lanes outside
+    /// the track continue the same spacing beyond x=0 / x=255 so they can be
+    /// used as 折线超界 placement targets.
+    /// </summary>
+    /// <summary>
+    /// Maps a timeline column (official 0..keyCount-1 plus extended lanes outside
+    /// the track) to the RM X of that column's centre. Columns outside the track
+    /// only resolve when 折线超界 (allowOutOfBounds) is enabled; the accepted
+    /// range is one track width on each side.
+    /// </summary>
+    public static bool TrySlideXForColumn(int keyCount, int column, bool allowOutOfBounds, out int rmX)
+    {
+        keyCount = keyCount is 4 or 5 or 6 ? keyCount : 4;
+        if (column >= 0 && column < keyCount)
+        {
+            rmX = XForLane(keyCount, column);
+            return true;
+        }
+        if (!allowOutOfBounds || column < -keyCount || column >= keyCount * 2)
+        {
+            rmX = 0;
+            return false;
+        }
+        rmX = ClampSlideX(XForLaneExtended(keyCount, column), true);
+        return true;
+    }
+
+    public static int XForLaneExtended(int keyCount, int lane)
+    {
+        keyCount = keyCount is 4 or 5 or 6 ? keyCount : 4;
+        lane = Math.Clamp(lane, -keyCount, keyCount * 2 - 1);
+        if (lane >= 0 && lane < keyCount) return XForLane(keyCount, lane);
+        var step = keyCount switch { 4 => 64, 5 => 51, 6 => 43, _ => 64 };
+        var centers = LaneCenters(keyCount);
+        return lane < 0
+            ? centers[0] + lane * step
+            : centers[^1] + (lane - (keyCount - 1)) * step;
     }
 
     /// <summary>Nearest key lane (0-based) for an arbitrary free RM X.</summary>

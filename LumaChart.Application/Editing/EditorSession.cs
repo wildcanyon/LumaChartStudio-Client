@@ -1,5 +1,6 @@
 using LumaChart.Core.Editing;
 using LumaChart.Core.Models;
+using LumaChart.Core.Vivid;
 
 namespace LumaChart.Application.Editing;
 
@@ -510,6 +511,12 @@ public sealed class EditorSession
             if (currentMetadata != expectedMetadata && currentMetadata != replacementMetadata) return false;
             candidate.Metadata = replacement.Metadata.Clone();
         }
+        if (!VividContentEquals(expected.Vivid, replacement.Vivid))
+        {
+            if (!VividContentEquals(candidate.Vivid, expected.Vivid) &&
+                !VividContentEquals(candidate.Vivid, replacement.Vivid)) return false;
+            candidate.Vivid = replacement.Vivid?.Clone();
+        }
         return true;
     }
 
@@ -589,8 +596,29 @@ public sealed class EditorSession
         left.KeyCount == right.KeyCount &&
         left.IsRmFree == right.IsRmFree && left.RmBarBegin == right.RmBarBegin &&
         MetadataState.From(left.Metadata) == MetadataState.From(right.Metadata) &&
+        VividContentEquals(left.Vivid, right.Vivid) &&
         EntityCollectionsEqual(left.Notes, right.Notes, note => note.Id, NoteContentEquals) &&
         EntityCollectionsEqual(left.Timing, right.Timing, item => item.Id, TimingContentEquals);
+
+    /// <summary>
+    /// 4KSP/风味4K-level edits (事件轨道 events, OOB tracks, display flags, ...)
+    /// never touch Notes/Timing, so they must be part of the editable-content
+    /// comparison or Mutate would treat them as no-ops (no undo, no dirty flag,
+    /// no session Changed for autosave / online sync).
+    /// </summary>
+    private static bool VividContentEquals(VividChartData? left, VividChartData? right)
+    {
+        if (ReferenceEquals(left, right)) return true;
+        if (left == null || right == null) return false;
+        try
+        {
+            return System.Text.Json.Nodes.JsonNode.DeepEquals(left.ToJson(), right.ToJson());
+        }
+        catch
+        {
+            return false;
+        }
+    }
 
     private static void MergeCreatorAttribution(ChartDocument target, ChartDocument source)
     {
@@ -616,6 +644,8 @@ public sealed class EditorSession
              before.RmBarBegin != after.RmBarBegin ||
              MetadataState.From(before.Metadata) != MetadataState.From(after.Metadata)))
             return "谱面信息";
+        if (!CanEditTiming && !VividContentEquals(before.Vivid, after.Vivid))
+            return "Effect";
         return null;
     }
 
@@ -633,12 +663,20 @@ public sealed class EditorSession
     private readonly record struct MetadataState(
         string Title, string TitleOriginal, string Artist, string ArtistOriginal, string Creator, string Version,
         string AudioFile, string CoverFile, string BackgroundFile, int PreviewTime, double Bpm, double OverallDifficulty,
-        double HpDrainRate)
+        double HpDrainRate, string VideoFile, string StoryboardFile, double VideoOffsetMs, string PlaybackVideoFile,
+        string StoryboardSkinFile, string EditorBackgroundMediaFile, int EditorBackgroundOpacity,
+        int EditorBackgroundBrightness, string EditorBackgroundTint, int EditorBackgroundTintPercent,
+        bool EditorBackgroundLoop, bool EditorBackgroundPlaying, bool RmSlideOutOfBoundsEnabled,
+        bool RmSlideGroupingEnabled, string RmSlideGroupColor, bool RmSlideGroupAddToGroup)
     {
         public static MetadataState From(ChartMetadata value) => new(
             value.Title, value.TitleOriginal, value.Artist, value.ArtistOriginal, value.Creator, value.Version,
             value.AudioFile, value.CoverFile, value.BackgroundFile, value.PreviewTime, value.Bpm, value.OverallDifficulty,
-            value.HpDrainRate);
+            value.HpDrainRate, value.VideoFile, value.StoryboardFile, value.VideoOffsetMs, value.PlaybackVideoFile,
+            value.StoryboardSkinFile, value.EditorBackgroundMediaFile, value.EditorBackgroundOpacity,
+            value.EditorBackgroundBrightness, value.EditorBackgroundTint ?? "", value.EditorBackgroundTintPercent,
+            value.EditorBackgroundLoop, value.EditorBackgroundPlaying, value.RmSlideOutOfBoundsEnabled,
+            value.RmSlideGroupingEnabled, value.RmSlideGroupColor, value.RmSlideGroupAddToGroup);
     }
 
     private sealed record HistoryEntry(ChartDocument Before, ChartDocument After);

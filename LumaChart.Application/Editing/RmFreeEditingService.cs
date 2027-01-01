@@ -1,15 +1,19 @@
 using System.Text.Json.Nodes;
+using LumaChart.Core;
 using LumaChart.Core.Models;
 using LumaChart.RmFree.Core;
 
 namespace LumaChart.Application.Editing;
 
-/// <summary>One horizontal polyline step that may play a Key sound.</summary>
+/// <summary>0.2.8: which part of a RM polyline a Key-sound cue belongs to.</summary>
 public enum RmSlideKeysoundPart
 {
-    HorizontalHead,
-    HorizontalMiddle,
-    HorizontalTail
+    /// <summary>开头：滑条头拍（ksh）。</summary>
+    Head,
+    /// <summary>折线节点：中间折点拍（ksm）。</summary>
+    Node,
+    /// <summary>尾部：最后一个折点（终点）拍（kst）。</summary>
+    Tail
 }
 
 public readonly record struct RmSlideKeysoundStep(BeatPosition Beat, RmSlideKeysoundPart Part);
@@ -104,6 +108,8 @@ public static class RmFreeEditingService
             // carries it; ConvertToRmFree removes and restores this backup.
             note.UnknownData ??= new JsonObject();
             note.UnknownData[RmBackupField] = CreateRmBackup(note, keyCount);
+            // 折线分组颜色 lives inside the backup while the note is in Key mode.
+            note.UnknownData.Remove(RmFreeRules.SlideColorKey);
             var kind = note.RmKind.Value;
             var headX = note.EffectiveRmX(keyCount);
             note.Lane = RmFreeRules.NearestLane(keyCount, headX);
@@ -119,7 +125,7 @@ public static class RmFreeEditingService
                 note.EndBeat = null;
             }
             note.RmKind = null;
-            note.RmX = -1;
+            note.RmX = RmFreeRules.RmXUnset;
             note.RmFlickUnits = 1;
             note.RmSlidePoints = null;
             note.RmKeysoundHead = true;
@@ -148,6 +154,8 @@ public static class RmFreeEditingService
             ["m"] = note.RmKeysoundMiddle,
             ["t"] = note.RmKeysoundTail
         };
+        if (note.RmKind == RmNoteKind.Slide && note.RmSlideColor is { } slideColor)
+            backup["c"] = slideColor;
         if (note.RmKind == RmNoteKind.Slide && note.RmSlidePoints is { Count: > 0 } points)
         {
             var array = new JsonArray();
@@ -156,7 +164,9 @@ public static class RmFreeEditingService
                 array.Add(new JsonObject
                 {
                     ["bt"] = point.Beat.Ticks,
-                    ["x"] = Math.Clamp(point.X, RmFreeRules.MinX, RmFreeRules.MaxX)
+                    // Keep the extended 折线超界 X range in the key-mode backup so
+                    // converting RM → Key → RM does not flatten out-of-track points.
+                    ["x"] = RmFreeRules.ClampSlideX(point.X, true)
                 });
             }
             backup["pts"] = array;
@@ -184,12 +194,19 @@ public static class RmFreeEditingService
                 baseX = RmFreeRules.XForLane(keyCount, Math.Clamp(note.Lane, 0, keyCount - 1));
                 deltaX = baseX - oldX;
             }
-            note.RmX = Math.Clamp(baseX, RmFreeRules.MinX, RmFreeRules.MaxX);
+            note.RmX = kind == RmNoteKind.Slide
+                ? RmFreeRules.ClampSlideX(baseX, true)
+                : Math.Clamp(baseX, RmFreeRules.MinX, RmFreeRules.MaxX);
             note.RmKind = kind;
             note.RmFlickUnits = Math.Clamp(ReadBackupInt32(backup["u"], 1), 1, 9);
             note.RmKeysoundHead = ReadBackupBool(backup["h"], true);
             note.RmKeysoundMiddle = ReadBackupBool(backup["m"], true);
             note.RmKeysoundTail = ReadBackupBool(backup["t"], true);
+            if (kind == RmNoteKind.Slide && backup["c"] is JsonValue slideColorValue &&
+                slideColorValue.TryGetValue<string>(out var slideColorText))
+                note.SetRmSlideColor(slideColorText);
+            else if (kind != RmNoteKind.Slide)
+                note.SetRmSlideColor(null);
             if (kind == RmNoteKind.Slide)
             {
                 var points = new List<RmSlidePoint>();
@@ -202,7 +219,7 @@ public static class RmFreeEditingService
                         points.Add(new RmSlidePoint
                         {
                             Beat = new RmBeat(Math.Max(ticks, headTicks)),
-                            X = Math.Clamp(x, RmFreeRules.MinX, RmFreeRules.MaxX)
+                            X = RmFreeRules.ClampSlideX(x, true)
                         });
                     }
                 }
@@ -266,60 +283,46 @@ public static class RmFreeEditingService
         RmFreeRules.SimplifySlidePoints(points, headBeat, headX);
 
     /// <summary>
-    /// Horizontal steps of a RM slide, filtered by its three Key-sound
-    /// switches. A head horizontal is the first horizontal step on the head
-    /// beat; the tail horizontal is the final point's step when it changes x.
-    /// Other horizontal steps are middle steps. A single horizontal step that
-    /// is both head and tail plays when either switch is enabled.
+    /// 0.2.9: Key-sound cues of a RM polyline, filtered by the three GLOBAL
+    /// switches (RmSlideKeysoundPreferences — 开头 / 折线节点 / 尾部，可多选，
+    /// 作用于所有折线，包括已放置的旧折线；不再读取单条 Note 的旧标记):
+    ///   开头     → 滑条头拍 (note.Beat);
+    ///   折线节点 → 每一个中间折点拍（最后一个折点之前的所有折点）;
+    ///   尾部     → 最后一个折点（终点）拍。
+    /// Cues that land on the same beat are merged into one (开头优先，其次节点，
+    /// 最后尾部)，所以只在头拍结束的横向折线也只响一声。
     /// </summary>
     public static IReadOnlyList<RmSlideKeysoundStep> GetSlideKeysoundSteps(ChartNote note, int keyCount)
     {
         var result = new List<RmSlideKeysoundStep>();
         if (note.RmKind != RmNoteKind.Slide || note.RmSlidePoints is not { Count: > 0 } points)
             return result;
-        var headBeat = note.Beat;
-        var headX = note.EffectiveRmX(keyCount);
-        var previousBeat = headBeat;
-        var previousX = headX;
-        var headHorizontalAssigned = false;
-        var seenBeats = new HashSet<long>();
-        for (var index = 0; index < points.Count; index++)
+        _ = keyCount;
+        var useHead = RmSlideKeysoundPreferences.Head;
+        var useNode = RmSlideKeysoundPreferences.Node;
+        var useTail = RmSlideKeysoundPreferences.Tail;
+        var headTicks = RmBeatBridge.ToRmBeat(note.Beat).Ticks;
+        var seen = new HashSet<long>();
+        void Add(long ticks, RmSlideKeysoundPart part)
         {
-            var currentBeat = RmBeatBridge.ToBeatPosition(points[index].Beat);
-            if (currentBeat.CompareTo(previousBeat) < 0) currentBeat = previousBeat;
-            var currentX = points[index].X;
-            if (currentX != previousX)
-            {
-                var isHead = !headHorizontalAssigned && currentBeat.CompareTo(headBeat) == 0;
-                if (isHead) headHorizontalAssigned = true;
-                var isTail = index == points.Count - 1;
-                var isMiddle = !isHead && !isTail;
-                RmSlideKeysoundPart? part = null;
-                if (isHead && isTail)
-                {
-                    if (note.RmKeysoundHead || note.RmKeysoundTail)
-                        part = note.RmKeysoundHead
-                            ? RmSlideKeysoundPart.HorizontalHead
-                            : RmSlideKeysoundPart.HorizontalTail;
-                }
-                else if (isHead)
-                {
-                    if (note.RmKeysoundHead) part = RmSlideKeysoundPart.HorizontalHead;
-                }
-                else if (isTail)
-                {
-                    if (note.RmKeysoundTail) part = RmSlideKeysoundPart.HorizontalTail;
-                }
-                else if (note.RmKeysoundMiddle)
-                {
-                    part = RmSlideKeysoundPart.HorizontalMiddle;
-                }
-                if (part.HasValue && seenBeats.Add(RmBeatBridge.ToRmBeat(currentBeat).Ticks))
-                    result.Add(new RmSlideKeysoundStep(currentBeat, part.Value));
-            }
-            previousBeat = currentBeat;
-            previousX = currentX;
+            if (ticks < headTicks) return;
+            if (!seen.Add(ticks)) return;
+            result.Add(new RmSlideKeysoundStep(RmBeatBridge.ToBeatPosition(new RmBeat(ticks)), part));
         }
+        if (useHead) Add(headTicks, RmSlideKeysoundPart.Head);
+        if (useNode)
+        {
+            for (var index = 0; index < points.Count - 1; index++)
+            {
+                var ticks = points[index].Beat.Ticks;
+                // 头拍上的节点与“开头”是同一瞬间，归开头开关管。
+                if (ticks <= headTicks) continue;
+                Add(ticks, RmSlideKeysoundPart.Node);
+            }
+        }
+        // 尾部：最后一个折点拍。单点横向折线的尾拍=头拍：开头已发声时不重复。
+        if (useTail) Add(points[^1].Beat.Ticks, RmSlideKeysoundPart.Tail);
+        result.Sort((left, right) => left.Beat.CompareTo(right.Beat));
         return result;
     }
 
@@ -359,6 +362,23 @@ public static class RmFreeEditingService
     /// beat on another lane therefore inserts the vertical part first and the
     /// horizontal part at the clicked beat.
     /// </summary>
+    /// <summary>
+    /// True when two drafted waypoint lists describe the same geometry. Used to
+    /// detect "no change" while editing a polyline: a same-beat horizontal move
+    /// replaces the tail X and keeps the point count identical.
+    /// </summary>
+    public static bool WaypointsEqual(
+        IReadOnlyList<(BeatPosition Beat, int X)> left,
+        IReadOnlyList<(BeatPosition Beat, int X)> right)
+    {
+        if (left.Count != right.Count) return false;
+        for (var i = 0; i < left.Count; i++)
+        {
+            if (left[i].X != right[i].X || left[i].Beat.CompareTo(right[i].Beat) != 0) return false;
+        }
+        return true;
+    }
+
     public static bool TryAppendOrthogonalStep(
         IList<(BeatPosition Beat, int X)> points,
         BeatPosition lastBeat,
@@ -366,7 +386,8 @@ public static class RmFreeEditingService
         BeatPosition clickedBeat,
         int clickedX,
         out string? message,
-        int headX = -1)
+        int headX = -1,
+        bool allowSlideOutOfBounds = false)
     {
         message = null;
         if (clickedBeat.CompareTo(lastBeat) < 0)
@@ -374,7 +395,7 @@ public static class RmFreeEditingService
             message = "折线只能向更晚的拍延伸（时间轴上方）。";
             return false;
         }
-        clickedX = Math.Clamp(clickedX, RmFreeRules.MinX, RmFreeRules.MaxX);
+        clickedX = RmFreeRules.ClampSlideX(clickedX, allowSlideOutOfBounds);
         if (clickedBeat.CompareTo(lastBeat) == 0)
         {
             if (clickedX == lastX)
@@ -412,18 +433,25 @@ public static class RmFreeEditingService
         int headLane,
         BeatPosition headBeat,
         int keyCount,
-        IReadOnlyList<(BeatPosition Beat, int X)> orderedWaypoints)
+        IReadOnlyList<(BeatPosition Beat, int X)> orderedWaypoints,
+        bool keysoundHead = true,
+        bool keysoundMiddle = true,
+        bool keysoundTail = true)
     {
         if (orderedWaypoints.Count == 0)
             throw new InvalidOperationException("折线滑条至少需要一个折点。");
         var note = CreateRmNote(headLane, headBeat, RmNoteKind.Slide, keyCount);
+        // 折线 Key 音开关：开头 / 折线节点 / 尾部（ksh / ksm / kst），可多选。
+        note.RmKeysoundHead = keysoundHead;
+        note.RmKeysoundMiddle = keysoundMiddle;
+        note.RmKeysoundTail = keysoundTail;
         var head = RmBeatBridge.ToRmBeat(headBeat);
         RmBeat previous = head;
         foreach (var (waypointBeat, waypointX) in orderedWaypoints)
         {
             var beat = RmBeatBridge.ToRmBeat(waypointBeat);
             if (beat < previous) beat = previous;
-            note.RmSlidePoints!.Add(new RmSlidePoint { Beat = beat, X = Math.Clamp(waypointX, RmFreeRules.MinX, RmFreeRules.MaxX) });
+            note.RmSlidePoints!.Add(new RmSlidePoint { Beat = beat, X = RmFreeRules.ClampSlideX(waypointX, true) });
             previous = beat;
         }
         var lastBeat = orderedWaypoints[^1].Beat;
@@ -440,7 +468,12 @@ public static class RmFreeEditingService
         int headLane,
         BeatPosition headBeat,
         IReadOnlyList<(BeatPosition Beat, int X)> orderedWaypoints,
-        int group = 0)
+        int group = 0,
+        int? headX = null,
+        bool keysoundHead = true,
+        bool keysoundMiddle = true,
+        bool keysoundTail = true,
+        string? slideColor = null)
     {
         ArgumentNullException.ThrowIfNull(session);
         if (!session.Document.IsRmFree)
@@ -456,21 +489,27 @@ public static class RmFreeEditingService
             throw new ArgumentOutOfRangeException(nameof(headBeat));
         if (orderedWaypoints.Count == 0)
             throw new ArgumentException("折线滑条至少需要一个折点。", nameof(orderedWaypoints));
-        var headX = RmFreeRules.XForLane(keyCount, headLane);
+        var headXValue = RmFreeRules.ClampSlideX(headX ?? RmFreeRules.XForLane(keyCount, headLane), true);
         var lastBeat = orderedWaypoints[^1].Beat;
         if (!session.AllowOwnerProtectedEdits && session.IntersectsOwnerProtectedRegion(headBeat, lastBeat))
             throw new InvalidOperationException("目标位置位于房主锁定选区，成员不能放置 Note。");
         if (session.Document.Notes.Any(note =>
                 !note.IsDraft && note.Beat == headBeat &&
-                note.EffectiveRmX(keyCount) == headX))
+                note.EffectiveRmX(keyCount) == headXValue))
             return null;
 
         var id = Guid.NewGuid();
         session.Mutate(document =>
         {
-            var note = CreateRmSlide(headLane, headBeat, keyCount, orderedWaypoints);
+            var note = CreateRmSlide(headLane, headBeat, keyCount, orderedWaypoints,
+                keysoundHead, keysoundMiddle, keysoundTail);
             note.Id = id;
             note.Group = group;
+            note.SetRmSlideColor(slideColor);
+            // 折线超界: the head may sit outside the 0..255 track; the lane field
+            // stays a clamped storage slot while RmX carries the real position.
+            note.RmX = headXValue;
+            note.Lane = RmFreeRules.LaneAtX(keyCount, headXValue);
             document.Notes.Add(note);
         });
         if (!session.Document.Notes.Any(note => note.Id == id)) return null;

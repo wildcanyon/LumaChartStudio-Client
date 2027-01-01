@@ -13,7 +13,9 @@ using LumaChart.Application.Playtest;
 using LumaChart.Avalonia.Audio;
 using LumaChart.Avalonia.Controls;
 using LumaChart.Avalonia.Infrastructure;
+using LumaChart.Core;
 using LumaChart.Core.Models;
+using LumaChart.RmFree.Core;
 
 namespace LumaChart.Avalonia.Dialogs;
 
@@ -148,6 +150,10 @@ internal sealed class PlaytestWindow : PlatformWindow
     private bool inheritedFullscreen;
     private int capturingLane = -1;
     private int autoSoundIndex;
+    // 0.2.9: RM polyline 折线节点 / 尾部 Key 音 cues (global switches) for AutoPlay.
+    private readonly List<(double Milliseconds, float Gain)> autoSlideCues = new();
+    private int autoSlideCueIndex;
+    private (bool Head, bool Node, bool Tail) autoSlideCueSignature;
     private string pendingOffsetText = "— ms";
     private Task prepareTask = Task.CompletedTask;
     private Task audioReadyTask = Task.CompletedTask;
@@ -1268,6 +1274,10 @@ internal sealed class PlaytestWindow : PlatformWindow
     private void ScheduleAutoPlaySounds(double currentMilliseconds)
     {
         if (!keySoundSettings.EnableKeySounds) return;
+        // 0.2.10: follow the global RM polyline Key-sound switches live — rebuild
+        // the extra node/tail cues as soon as they are toggled mid-playtest.
+        var slideCueSignature = (RmSlideKeysoundPreferences.Head, RmSlideKeysoundPreferences.Node, RmSlideKeysoundPreferences.Tail);
+        if (autoSlideCueSignature != slideCueSignature) RebuildAutoSlideCues();
         var notes = session.Notes;
         var outputLatency = audio.IsLoaded
             ? audio.OutputLatencyMilliseconds
@@ -1291,6 +1301,9 @@ internal sealed class PlaytestWindow : PlatformWindow
                 // Honour the per-note Key-sound switch (SDVX arcs/big notes as
                 // well as background decorations) instead of playing every note.
                 if (vividChart && !notes[index].Note.VividPlaySound) continue;
+                // 0.2.9: the RM polyline 开头 switch is GLOBAL — a slide whose head
+                // cue is switched off must not sound at its start beat.
+                if (notes[index].Note.RmKind == RmNoteKind.Slide && !RmSlideKeysoundPreferences.Head) continue;
                 voiceCount++;
             }
             if (voiceCount == 0) continue;
@@ -1311,6 +1324,41 @@ internal sealed class PlaytestWindow : PlatformWindow
                     gain,
                     delay);
             if (accepted)
+            {
+                keySoundAccepted++;
+                autoKeySoundAccepted++;
+            }
+            else
+            {
+                keySoundRejected++;
+                autoKeySoundRejected++;
+            }
+        }
+        // 0.2.9: extra cues of RM polylines (折线节点 / 尾部) from the GLOBAL
+        // key-sound switches, so AutoPlay follows the same head/node/tail rules
+        // as the editor playback and the exported ksh/ksm/kst.
+        while (autoSlideCueIndex < autoSlideCues.Count)
+        {
+            var cueMilliseconds = autoSlideCues[autoSlideCueIndex].Milliseconds;
+            var cueWallDelay = (cueMilliseconds - currentMilliseconds) / playbackRate;
+            if (cueWallDelay > outputLatency + lookAhead) break;
+            autoSlideCueIndex++;
+            if (cueWallDelay < -100) continue;
+            var cueGain = Math.Min(1.5f, WindowsKeySoundService.ChordVoiceGain(1) * 1f);
+            var cueDelay = Math.Max(0, cueWallDelay - outputLatency);
+            var cueAccepted = audio.IsLoaded
+                ? keySounds.PlayThrough(
+                    audio,
+                    keySoundSettings.Preset,
+                    keySoundSettings.CustomFilePath,
+                    cueGain,
+                    cueDelay)
+                : keySounds.Play(
+                    keySoundSettings.Preset,
+                    keySoundSettings.CustomFilePath,
+                    cueGain,
+                    cueDelay);
+            if (cueAccepted)
             {
                 keySoundAccepted++;
                 autoKeySoundAccepted++;
@@ -1529,6 +1577,36 @@ internal sealed class PlaytestWindow : PlatformWindow
                (session.Notes[autoSoundIndex].Completed ||
                 session.Notes[autoSoundIndex].StartMilliseconds < currentMilliseconds - .5))
             autoSoundIndex++;
+        RebuildAutoSlideCues();
+    }
+
+    /// <summary>
+    /// 0.2.9: collect the RM polyline 折线节点 / 尾部 cue times from the GLOBAL
+    /// Key-sound switches (RmSlideKeysoundPreferences). The 开头 cue stays in the
+    /// ordinary chord loop above (one sound per note start beat).
+    /// </summary>
+    private void RebuildAutoSlideCues()
+    {
+        autoSlideCues.Clear();
+        autoSlideCueIndex = 0;
+        autoSlideCueSignature = (RmSlideKeysoundPreferences.Head, RmSlideKeysoundPreferences.Node, RmSlideKeysoundPreferences.Tail);
+        if (!RmSlideKeysoundPreferences.Node && !RmSlideKeysoundPreferences.Tail) return;
+        var document = session.Document;
+        var keyCount = document.KeyCount;
+        var seenNotes = new HashSet<Guid>();
+        foreach (var runtimeNote in session.Notes)
+        {
+            var note = runtimeNote.Note;
+            if (note.RmKind != RmNoteKind.Slide || !seenNotes.Add(note.Id)) continue;
+            foreach (var step in LumaChart.Application.Editing.RmFreeEditingService.GetSlideKeysoundSteps(note, keyCount))
+            {
+                if (step.Part == LumaChart.Application.Editing.RmSlideKeysoundPart.Head) continue;
+                var milliseconds = session.TimingMap.BeatToMilliseconds(step.Beat);
+                if (!double.IsFinite(milliseconds) || milliseconds < 0) continue;
+                autoSlideCues.Add((milliseconds, 1f));
+            }
+        }
+        autoSlideCues.Sort((left, right) => left.Milliseconds.CompareTo(right.Milliseconds));
     }
 
     private void RebuildLaneMap()

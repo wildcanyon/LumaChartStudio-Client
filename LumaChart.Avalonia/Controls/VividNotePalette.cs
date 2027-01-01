@@ -3446,7 +3446,7 @@ public sealed partial class VividNotePalette : UserControl
             sdvxOobBox.IsVisible = style.Kind is 20 or 22;
             sdvxSeamlessBox.IsVisible = style.Kind is 20 or 22;
             sdvxWidthRow.IsVisible = style.Kind is 20 or 22 or 23;
-            arcCurveRow.IsVisible = style.Kind == 22;
+            arcCurveRow.IsVisible = style.Kind is 20 or 22;
             arcCurveCombo.SelectedIndex = Array.IndexOf(VividNoteStyle.ArcCurveTypes, VividNoteStyle.NormalizeArcCurveType(style.SdvxCurveType));
             sdvxWidthCombo.SelectedIndex = style.Kind is 20 or 22 or 23
                 ? NearestSdvxWidthIndex(style.SdvxWidthLanes)

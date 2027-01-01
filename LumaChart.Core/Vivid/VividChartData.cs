@@ -408,6 +408,7 @@ public readonly record struct VividNoteStyle(int Width, bool Strict, bool Mine, 
                 return $"SDVX 音弧 {s.SdvxWidthLanes:0.##}轨{s.Color}" +
                        (s.SdvxFreePlacement ? " 任意" : " 8槽") + (s.SdvxOutOfBounds ? " 超界" : "") +
                        (s.SdvxSeamless ? " 无缝" : "") +
+                       (s.SdvxCurveType != "B" ? $" · 曲线 {s.SdvxCurveType}" : "") +
                        (s.SdvxEffect > 0 ? $" · {SdvxEffectCatalog.Name(s.SdvxEffect)}" : "");
             if (s.Kind == 21)
                 return "SDVX 大音符 FX 跨两轨" + (s.Color != null ? " " + s.Color : "") + (s.SdvxEffect > 0 ? $" · {SdvxEffectCatalog.Name(s.SdvxEffect)}" : "");
@@ -588,8 +589,11 @@ public sealed class VividChartData
     /// a derived copy kept for older readers. Stored in _luma_vivid.
     /// </summary>
     public bool SingleSideColor { get; set; }
-    /// <summary>风味4K SV scripts (Timing → 风味4K): replaces the old kind-50 script-effect Notes.</summary>
-    public List<VividFlavorScript> FlavorScripts { get; set; } = [];
+    /// <summary>事件轨道 (max 5): editor-side event lanes drawn right of the Note field / OOB columns.</summary>
+    public List<VividEventTrack> EventTracks { get; set; } = [];
+    /// <summary>Events placed on the event tracks (note消失/note出现/单轨变速/note抖动).</summary>
+    public List<VividEvent> Events { get; set; } = [];
+    public const int MaxEventTracks = VividEventTrack.MaxTracks;
     /// <summary>Hide the "超界 N" hint labels drawn at the top of OOB track segments.</summary>
     public bool HideOobLabels { get; set; }
     /// <summary>Hide the vertical 1/4 subdivision guide lines in the main and OOB tracks.</summary>
@@ -656,7 +660,66 @@ public sealed class VividChartData
             Variant = VividChartVariant.Flavor4K;
         if (document.IsRmFree && Variant != VividChartVariant.Flavor4K)
             Variant = VividChartVariant.Flavor4K;
+        if (EventTracks.Count > 0 || Events.Count > 0)
+            Variant = VividChartVariant.Flavor4K;
         ModeExplicit = true;
+    }
+
+    /// <summary>Event tracks clamped to the five stable slots, sorted by Index.</summary>
+    public IReadOnlyList<VividEventTrack> EffectiveEventTracks()
+    {
+        var seen = new HashSet<int>();
+        var result = new List<VividEventTrack>();
+        foreach (var track in EventTracks.OrderBy(track => track.Index))
+        {
+            if (track.Index is < 0 or >= VividEventTrack.MaxTracks || !seen.Add(track.Index)) continue;
+            result.Add(track);
+            if (result.Count >= VividEventTrack.MaxTracks) break;
+        }
+        return result;
+    }
+
+    /// <summary>Events that belong to an existing event track and are not hidden.</summary>
+    public IReadOnlyList<VividEvent> ActiveEvents()
+    {
+        var trackIndexes = EffectiveEventTracks().Select(track => track.Index).ToHashSet();
+        return Events.Where(ev => !ev.Hidden && trackIndexes.Contains(ev.Track)).ToList();
+    }
+
+    /// <summary>Adds an event track if fewer than five exist; returns its Index, or -1 when full.</summary>
+    public int AddEventTrack(string? name = null)
+    {
+        var existing = EffectiveEventTracks();
+        if (existing.Count >= VividEventTrack.MaxTracks) return -1;
+        for (var i = 0; i < VividEventTrack.MaxTracks; i++)
+        {
+            if (existing.Any(track => track.Index == i)) continue;
+            var track = new VividEventTrack { Index = i, Name = name ?? $"事件轨道 {i + 1}" };
+            EventTracks.Add(track);
+            return i;
+        }
+        return -1;
+    }
+
+    public void NormalizeEvents()
+    {
+        var tracks = new List<VividEventTrack>();
+        var used = new HashSet<int>();
+        foreach (var track in EventTracks)
+        {
+            track.Normalize(track.Index);
+            if (!used.Add(track.Index)) continue;
+            tracks.Add(track);
+            if (tracks.Count >= VividEventTrack.MaxTracks) break;
+        }
+        EventTracks = tracks;
+        Events.RemoveAll(ev => string.IsNullOrWhiteSpace(ev.Id));
+        var seenIds = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var ev in Events)
+        {
+            ev.Normalize();
+            if (!seenIds.Add(ev.Id)) ev.Id = Guid.NewGuid().ToString("N");
+        }
     }
 
     /// <summary>
@@ -766,7 +829,8 @@ public sealed class VividChartData
         AudioSourcePath = AudioSourcePath,
         JacketSourcePath = JacketSourcePath,
         SingleSideColor = SingleSideColor,
-        FlavorScripts = FlavorScripts.Select(script => script.Clone()).ToList(),
+        EventTracks = EventTracks.Select(track => track.Clone()).ToList(),
+        Events = Events.Select(ev => ev.Clone()).ToList(),
         HideOobLabels = HideOobLabels,
         HideVerticalGuides = HideVerticalGuides,
         ShowNotesAboveMask = ShowNotesAboveMask,
@@ -806,7 +870,8 @@ public sealed class VividChartData
             ["audioSource"] = AudioSourcePath,
             ["jacketSource"] = JacketSourcePath,
             ["singleSideColor"] = SingleSideColor,
-            ["flavorScripts"] = new JsonArray(FlavorScripts.Select(script => (JsonNode)script.ToJson()).ToArray()),
+            ["eventTracks"] = new JsonArray(EventTracks.Select(track => (JsonNode)track.ToJson()).ToArray()),
+            ["events"] = new JsonArray(Events.Select(ev => (JsonNode)ev.ToJson()).ToArray()),
             ["hideOobLabels"] = HideOobLabels,
             ["hideVerticalGuides"] = HideVerticalGuides,
             ["showNotesAboveMask"] = ShowNotesAboveMask,
@@ -844,8 +909,12 @@ public sealed class VividChartData
     {
         var data = new VividChartData
         {
-            FlavorScripts = json["flavorScripts"] is JsonArray flavorScripts
-                ? flavorScripts.OfType<JsonObject>().Select(VividFlavorScript.FromJson).ToList()
+            EventTracks = json["eventTracks"] is JsonArray eventTracks
+                ? eventTracks.OfType<JsonObject>().Select((item, index) => VividEventTrack.FromJson(item, index))
+                    .OrderBy(track => track.Index).Take(VividEventTrack.MaxTracks).ToList()
+                : [],
+            Events = json["events"] is JsonArray events
+                ? events.OfType<JsonObject>().Select(VividEvent.FromJson).ToList()
                 : [],
             SourceArchivePath = ReadString(json, "source", ""),
             Prefix = ReadString(json, "prefix", "0/"),
@@ -967,7 +1036,8 @@ public sealed class VividChartData
         if (!data.ModeExplicit &&
             (data.OutOfBoundsPlacementEnabled || data.SubColumnPlacementEnabled || data.SubColumnStretchEnabled ||
              data.Experimental1To20K || data.ViewDistancePercent != 0 ||
-             data.ViewDistanceMode != VividViewDistanceMode.Perspective || data.OutOfBoundsTracks.Count > 0))
+             data.ViewDistanceMode != VividViewDistanceMode.Perspective || data.OutOfBoundsTracks.Count > 0 ||
+             data.EventTracks.Count > 0 || data.Events.Count > 0))
         {
             data.Variant = VividChartVariant.Flavor4K;
         }
@@ -977,6 +1047,33 @@ public sealed class VividChartData
                 if (pair.Value is JsonValue value && value.TryGetValue<string>(out var text))
                     data.TextFiles[pair.Key] = text;
         }
+        // Legacy 0.2.3 Timing → 风味4K scripts: only 单轨变速 maps onto the new
+        // event tracks; the retired script effects (filters / glow / tilt / ...) are dropped.
+        if (json["flavorScripts"] is JsonArray legacyScripts && legacyScripts.Count > 0)
+        {
+            foreach (var item in legacyScripts.OfType<JsonObject>())
+            {
+                var type = ReadString(item, "type", "");
+                if (!type.Contains("变速", StringComparison.Ordinal)) continue;
+                var trackIndex = data.EventTracks.Count > 0 ? data.EventTracks[0].Index : data.AddEventTrack("事件轨道 1");
+                if (trackIndex < 0) break;
+                var ev = new VividEvent
+                {
+                    Type = VividEventTypes.LaneSpeed,
+                    Range = true,
+                    Track = trackIndex,
+                    Amplitude = ReadDouble(item, "amp", 1.5),
+                    Lane = ReadInt(item, "lane", 0),
+                    Hidden = item["hidden"] is JsonValue hiddenValue && hiddenValue.TryGetValue<bool>(out var hidden) && hidden
+                };
+                ev.SetStartBeat(ReadDouble(item, "start", 0));
+                ev.SetEndBeat(ReadDouble(item, "end", 4));
+                ev.Normalize();
+                data.Events.Add(ev);
+            }
+            if (!data.ModeExplicit && data.Events.Count > 0) data.Variant = VividChartVariant.Flavor4K;
+        }
+        data.NormalizeEvents();
         return data;
     }
 
@@ -1339,8 +1436,8 @@ public static class VividChartSerializer
         if (document.IsVividFlavor4K || document.IsRmFree)
             throw new InvalidOperationException("风味4K / RM 谱面包含 Luma 扩展，不能直接导出 4KSP(MAV)；请先转为官方 4KSP（MAV）模式（仅纯 MAV 内容）或使用 RM 导出。");
         if (document.Notes.Any(note => !note.IsDraft && VividChartData.IsFlavorOnlyNote(note)) ||
-            document.Vivid.FlavorScripts.Count > 0)
-            throw new InvalidOperationException("谱面包含 4KSP(MAV) 不支持的扩展 Note/风味4K SV 脚本，请切到 风味4K 或移除扩展后再导出。");
+            document.Vivid.EventTracks.Count > 0 || document.Vivid.Events.Count > 0)
+            throw new InvalidOperationException("谱面包含 4KSP(MAV) 不支持的扩展 Note/事件轨道事件，请切到 风味4K 或移除扩展后再导出。");
         var v = document.Vivid;
         var prefix = string.IsNullOrWhiteSpace(v.Prefix) ? "0/" : v.Prefix.Replace('\\', '/');
         if (!prefix.EndsWith('/')) prefix += "/";

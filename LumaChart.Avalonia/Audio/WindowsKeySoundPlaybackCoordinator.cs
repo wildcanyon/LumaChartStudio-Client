@@ -127,33 +127,23 @@ internal sealed class WindowsKeySoundPlaybackCoordinator
             var gain = noteSound == null ? 1f : Math.Clamp(note.Volume / 100f, 0, 1);
             if (note.RmKind == RmNoteKind.Slide)
             {
-                // RM polylines: the three per-note switches decide whether the
-                // horizontal head / middle / tail steps play a Key sound. A
-                // directional head replaces the base head cue, and a horizontal
-                // tail replaces the ordinary LN end cue (never double-trigger).
+                // RM polylines: the three per-note switches decide which parts
+                // play a Key sound — 开头 (head beat), 折线节点 (every middle
+                // waypoint beat) and 尾部 (tail beat). Each switch is independent
+                // (可多选); cues that land on the same beat are merged into one.
                 var keyCount = document.KeyCount;
-                var horizontalHead = RmFreeEditingService.HasDirectionalHead(note, keyCount);
-                var horizontalTail = RmFreeEditingService.HasDirectionalTail(note, keyCount);
-                var emittedBeats = new HashSet<long>();
-                void Emit(BeatPosition beat, bool isLongNoteEnd)
+                foreach (var step in RmFreeEditingService.GetSlideKeysoundSteps(note, keyCount))
                 {
-                    if (!emittedBeats.Add(RmBeatBridge.ToRmBeat(beat).Ticks)) return;
                     planned.Add((
                         new WindowsKeySoundPlaybackEvent(
                             note.Id,
-                            isLongNoteEnd,
-                            timingMap.BeatToMilliseconds(beat),
+                            step.Part == RmSlideKeysoundPart.Tail,
+                            timingMap.BeatToMilliseconds(step.Beat),
                             preset,
                             customFilePath,
                             gain),
                         planned.Count));
                 }
-                if (!horizontalHead || note.RmKeysoundHead)
-                    Emit(note.Beat, isLongNoteEnd: false);
-                foreach (var step in RmFreeEditingService.GetSlideKeysoundSteps(note, keyCount))
-                    Emit(step.Beat, step.Part == RmSlideKeysoundPart.HorizontalTail);
-                if (!horizontalTail && options.PlayLongNoteEndSound && note.EndBeat.HasValue)
-                    Emit(note.EndBeat.Value, isLongNoteEnd: true);
             }
             else
             {

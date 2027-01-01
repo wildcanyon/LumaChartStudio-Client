@@ -77,14 +77,11 @@ internal static class RecordingAudioMixer
             var isLongEndAllowed = settings.PlayLongNoteEndSound && note.EndBeat.HasValue;
             if (note.RmKind == RmNoteKind.Slide)
             {
-                if (note.RmKeysoundHead)
+                // RM polylines: honour the same 开头 / 折线节点 / 尾部 switches as
+                // the editor playback (each selected part plays its own cue).
+                foreach (var step in RmFreeEditingService.GetSlideKeysoundSteps(note, document.KeyCount))
                 {
-                    Emit(note, timingMap.BeatToMilliseconds(note.Beat), gain);
-                    emitted++;
-                }
-                if (isLongEndAllowed && note.RmKeysoundTail)
-                {
-                    Emit(note, timingMap.BeatToMilliseconds(note.EndBeat!.Value), gain);
+                    Emit(note, timingMap.BeatToMilliseconds(step.Beat), gain);
                     emitted++;
                 }
                 continue;

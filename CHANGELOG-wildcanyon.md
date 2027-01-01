@@ -1,6 +1,6 @@
 # 改动清单（wildcanyon 分支）
 
-当前显示版本：**`wildcanyon.0.2.3`**  
+当前显示版本：**`wildcanyon.0.2.10`**  
 By wildcanyon，基于Kusb123的改版制作。
 
 - Kusb123 版仓库：<https://github.com/kusb114514/LumaChartStudio-Client>
@@ -16,6 +16,13 @@ Kusb123 分支自身相对上游的改动见 [`CHANGELOG-kusb.md`](CHANGELOG-kus
 
 | 版本 | 内容 |
 | --- | --- |
+| `wildcanyon.0.2.10` | **修复 RM 折线 Key 音开关切换后不立即生效**：全局 Key 音开关（开头 / 折线节点 / 尾部）切换后，编辑器回放的 Key 音计划是不可变快照，原先要等文档变化或退出重开才重建；现在切换即 `ScheduleKeySoundPlanRebuild()` 立即重建并重排当前播放（50ms 防抖），试玩 AutoPlay 播放中也即时重建 折线节点 / 尾部 cues。 |
+| `wildcanyon.0.2.9` | **RM 折线 Key 音开关改为全局有效；修复未选中折线时右键误删折点**：三个开关（开头 / 折线节点 / 尾部，可多选）不再是“只对新放置折线生效”的放置选项，而是全局开关（`RmSlideKeysoundPreferences`）——编辑回放、试玩 AutoPlay、录制混音、MalodyV 导出（ksh/ksm/kst）以及检查器里的同名开关全部按全局值实时生效，对已放置的旧折线和之后新放置的折线一视同仁；修复折线工具右键会先自动命中/选中鼠标下的折线再删掉它最后一个折点（把未选中的、尤其是最后放置的折线按部分删除）的问题：现在只对**当前已选中且右键落在其上**的那一条折线撤回折点/删折线。 |
+| `wildcanyon.0.2.8` | **修复 RM 折线 Key 音开关不生效；细线外观与节拍线对齐；折线分组自定义色号**：Key 音三开关按部位真正生效——`开头`=滑条头拍、`折线节点`=每个中间折点拍、`尾部`=终点拍（竖直收尾/直滑条同样受控，同拍只响一声；编辑器回放与录制混音一致遵守）。细线外观下折线直接画在拍线上（扣掉 Note 对齐锚点造成的上移缝隙，命中与绘制一致）。折线分组颜色新增自定义色号（`#RRGGBB`/`RRGGBB`/`#RGB`/`#AARRGGBB`），写入 `meta._luma_rm_slide_color`，颜色仍在放头时锁定。 |
+| `wildcanyon.0.2.7` | **RM 折线 Key 音开关（放置）/ 细线外观 / 折线分组颜色**：设置 → 编辑器设置 →「吸附与视图」新增「RM 折线 Key 音（放置，可多选）：开头 / 折线节点 / 尾部」（三个独立复选，写入折线的 `ksh/ksm/kst`）与第二种外观「细线」（更细、方形端点/方角、小方块头尾与节点手柄；默认关闭，保留现有造型）；新增「RM 折线分组」按谱面开关：开启后可选择放置颜色（蓝 #4C8DFF 默认 / 红 #FF5C5C），颜色只在放下滑条头那一刻决定、直到折线结束不变，折线整条按该色绘制，并可勾选「放置时同时加入当前分组（分组 Note）」。 |
+| `wildcanyon.0.2.6` | **折线超界、Ctrl+M 镜像选中、折线草稿撤销**：设置 → 编辑器设置 → 吸附与视图 新增「折线超界」（RM / 风味4K+RM 可用，按谱面保存 `meta._luma_rm_slide_oob`）：RM 折线头/折点可在轨道左右各一轨宽度内放置（X −256..511），时间轴放置/悬停/绘制、校验、镜像、移动、MC 读写与 RM↔Key 备份都保留超界坐标；快捷键新增「镜像选中的 Note」（`Mirror`，默认 `Ctrl+M`）；RM 折线草稿（绘制/续画）时 Ctrl+Z 撤回上一草稿折点、Ctrl+Y 重做，草稿步骤用完再按取消草稿。 |
+| `wildcanyon.0.2.5` | **事件轨道改为 MDT 式实时状态**：Timing「事件轨道」（最多 5 条）的 note消失 / note出现 / 单轨变速 / note抖动 按红线/播放头所在拍实时求值，并同步到试玩预览（事件点 / 事件区间）。 |
+| `wildcanyon.0.2.4` | **事件轨道、联机待放置修复、折线续画修复、SDVX 音弧曲线**：Timing 移除「风味4K」脚本页改为「事件轨道」（note消失 / note出现 / 单轨变速 / note抖动，最多 5 条；旧 kind50 与 flavorScripts 的单轨变速自动迁移）；联机时他人放置不再取消本地折线/Flick 草稿；修复 RM 折线点击尾部续画同拍横向段被判无改动而丢弃；SDVX 音弧（kind 20）支持 SI/SO 及组合曲线。 |
 | `wildcanyon.0.2.3`（个人附加） | **Luma Key → MorpheusStudio 原生曲库导出（仅本人）**：新增“导出 Morpheus”按钮，仅接受 Luma Key 模式（拒绝 RM / 4KSP / 风味4K，最多 8 轨）。不再走 MCZ 导入流程，而是直接写入 MorpheusStudio 的 `CustomMusicCollection\luma-xxxxxxxx\`：命名音频 `<标题>[<2/4/6/8>].mp3|wav`、封面 `<副标题>.jpg|png`（缺失时生成占位封面）、`Normal[5].csv` 与 `Hard[8].csv`（同一份原生 CSV，含 `#BPM`、Tap、按压/松开行长条）。源音频为 OGG 等格式时用 tools/ffmpeg 转 MP3。功能仅在本人 Windows SID + 设备指纹 + ECDSA 授权校验通过时显示与执行，授权文件为 `%LocalAppData%\LumaChart Studio\Avalonia\morpheus-personal-export.license`，私钥不进客户端。 |
 | `wildcanyon.0.1` | 首个 wildcanyon 版本（1–20K / RM Free / 4KSP / SV·VSM / wildcanyonSV 等，见下） |
 | `wildcanyon.0.1.1` | 修复保存弹窗（跨线程）、VSM 时间轴侧边标记与跳转、VSM 页内置帮助、bumper 绘制/点击优先于长条；染色 bumper 识别探索 |
@@ -69,6 +76,86 @@ Kusb123 分支自身相对上游的改动见 [`CHANGELOG-kusb.md`](CHANGELOG-kus
 | `wildcanyon.0.1.12` | **视频对轴预览不再快进**（ffmpeg 试播流加 `-re` 限速，调整偏移时立刻按新目标重开流）；**修复保存/打开谱面时 `info.asm` 被重命名为 `info_2.asm` 导致 MalodyV 仍加载旧 `info.asm`/原视频**（`info.asm`、`info.json`、`luma_aligned_video.mp4` 固定名覆盖并治愈旧后缀，`info.json` 纳入本地化）；**SDVX 音弧改为 RM 折线式点击续画**（单击定起点、逐次点击追加折线、双击/Enter 完成、右键撤回、Esc 取消；单击已有弧从尾续画；保留按下拖动直弧）；未开「任意位置放置」时音弧横向拖动按 8 个半轨槽步进并对齐，不再任意移动；选择工具下不再绘制 SDVX 放置/续画鬼影；测试 44 项 |
 | `wildcanyon.0.1.11` | **MalodyV 视频对齐真正落地**：导出（单谱 / 倍速包 / 完整包）时自动烘焙 `luma_aligned_video.mp4` 并把 `info.asm`+`info.json` 写入谱面目录，谱面 meta 自动指向 info.asm / 对齐视频，`info.json` 纳入引用复制（修复上版导出不带 info.json、不重新对齐、MalodyV 仍从 0ms 播放）；**视频对轴窗口**：不再按 DPI 放大超出屏幕（960×700，内容滚动；预览 210 高、两列控件、底部按钮固定），换用 **ffmpeg 预览引擎**（暂停按需单帧 `-ss` 快跳；试播低帧率 480×270 rawvideo 流，单进程顺序读帧），移除慢的 MediaFoundation 逐帧解码；**SDVX**：放置只允许「单键」工具+音弧/大音符画笔（Select 工具用于选中/移动弧）；无缝模式学习 RM 折线「续画」：点击已有音弧续画，逐次点击添加无缝连接段（同拍横向/更晚拍纵向），点击其它音弧起点直接接入，双击/Enter 完成、右键撤回、Esc 取消；新弧头/尾在无缝开启时可自动吸附并连接已有弧尾/弧头；连续弧仍合并圆角单束；**修复放置后特别淡**（此前对开放路径用填充+细白描边，现改为彩色粗描边发光/主体/白芯）；选中工具拖动弧：左右整体移 X，上下整体移拍并按拍网格 Snapping；超界音弧在轨道外右键/擦除也能命中删除（lane==NoColumn 时仍走弧距离命中）；音弧/续画悬停 ghost 预览在暂停时也能显示（PointerEntered/Press 更新悬停点）；**音效强度** 50/100/150/200% 可选（`luma_sdvx_strength`，按音符保存并实时作用于增益/滤波深度/Freeze/Stutter）；测试 42 项 |
 | `wildcanyon.0.1.10` | **视频对轴**：偏移通过 ffmpeg 烘焙到 `luma_aligned_video.mp4`（trim/pad，info.asm 引用它）使 MalodyV 与谱面真正对齐；新增可拖动“视频轴+拍网格”对轴条；视频解码缓冲复用/单次拷贝/预览缩至 480/限频，播放更顺。**SDVX**：横拖保持同一拍（按按下 Y 判定）、空白区任意工具直接放置、点击空白取消选中、重复同色覆盖检查；无缝连接仅从音弧终点开始并**原地延长该弧**；连续无缝弧合并为一条圆角连接光束（端点仅外侧）；音弧整体左右/上下拖动（带 ghost 预览）、右键任意处/超界弧可选中删除（实际指针 X 命中）；全音符播放预览/悬停预览修复；实时音效扩展：新增 13 卡顿 Stutter（循环当前片段）、14 骤停 Freeze（淡出静音）、15 激光随位置扫描；8/9/12/15 随音弧进度连续变化，Slam 仅起点 280ms；镜像音弧反射 X、粘贴按 X/颜色/横向弧去重不误删；Key 音大音符/音弧在自动试听与编辑器按各自开关生效（音弧只起点发声）。**界面**：默认不透明度 50%、方角、隐藏大音符宽度等已在上版基础上继续；全部下拉框仍由 LumaComboBox 修复。测试 41 项 |
+
+## wildcanyon.0.2.10 功能 / 修复
+
+- **修复 RM 折线 Key 音开关（开头 / 折线节点 / 尾部）切换后不能立即生效**：
+  - 根因：0.2.9 把三开关做成全局（`RmSlideKeysoundPreferences`，cues 计算 `GetSlideKeysoundSteps` 实时读取），但编辑器 Key 音回放计划 `WindowsKeySoundPlaybackCoordinator` 是构造时拍下的不可变快照（`events`），由 `WindowsKeySoundPlaybackRuntime` 只在文档变化 / 隐藏组变化 / Key 音设置变化时经 `ScheduleKeySoundPlanRebuild()` 重建；切换折线 Key 音开关走 `SetRmSlideKeysoundDefault`，只更新了偏好与持久化，没有触发计划重建 → 旧快照里还是旧 cues，要退出（重开或其它触发重建）才生效。
+  - 修复：`MainWindow.SetRmSlideKeysoundDefault` 在更新 `RmSlideKeysoundPreferences` 并 `ApplyGlobalDisplaySettings(save:true)` 之后调用 `ScheduleKeySoundPlanRebuild()`（与 `ApplyKeySoundSettings` 同一路径：`keySoundPlanRebuildPending = true` + `keySoundRuntime.InvalidatePlayback()` + 50ms 防抖 → `RequestKeySoundPlanNow()` 用当前谱面与偏好重新生成计划并重排当前播放）。设置页复选框与检查器里选中折线时的同名开关都走这里。
+  - 试玩 AutoPlay：`PlaytestWindow.ScheduleAutoPlaySounds` 每次调度前对比 `autoSlideCueSignature = (Head, Node, Tail)`，全局开关一变就 `RebuildAutoSlideCues()`（折线节点 / 尾部 cues 即时重建；开头音每拍读全局），播放中途切换也立即生效。
+  - 录制混音（`RecordingAudioMixer`）与 MalodyV 导出（`MalodyMcSerializer`）本就是调用时实时读取，无需改动。
+- 版本：桌面 `1.3.0.0-wildcanyon.0.2.10`，Android `versionCode 13059 / wildcanyon.0.2.10`。
+- 验证：RmFree.Specs **87 passed / 0 failed**；桌面 Release 0 警告 0 错误；Android arm64 Release 0 警告 0 错误；UIA 冒烟（设置页切换开关后编辑器回放计划立即重建、无异常）。
+
+## wildcanyon.0.2.9 功能 / 修复
+
+- **RM 折线 Key 音开关改为全局有效**：
+  - 新增 `LumaChart.Core.RmSlideKeysoundPreferences`（`Head / Node / Tail`，默认全开），由 设置 → 编辑器设置 → 吸附与视图 的三个复选框（`Settings.RmSlideKeysound.Head/Middle/Tail`）与检查器里选中折线时的同名开关共同读写，持久化在 `editor-display-settings.json`。
+  - `RmFreeEditingService.GetSlideKeysoundSteps` 改为读取全局开关（不再读取单条 Note 的旧 `RmKeysoundHead/Middle/Tail` 标记）：开头=滑条头拍、折线节点=每个中间折点拍、尾部=最后折点（终点）拍，同拍合并一声。因此切换开关立刻作用于**所有** RM 折线（包括之前已放置的旧折线），不限新放置的折线。
+  - `WindowsKeySoundPlaybackCoordinator`（编辑器回放）与 `RecordingAudioMixer`（录制混音）继续走 `GetSlideKeysoundSteps` → 自动全局生效。
+  - `PlaytestWindow.ScheduleAutoPlaySounds`（试玩 AutoPlay）新增：折线开头音服从全局 `Head`；按 `session.TimingMap` 预先收集所有 RM 折线的 折线节点/尾部 cues（`RebuildAutoSlideCues`，随 `ResetAutoSoundCursor` 重建）并按全局开关播放。
+  - `MalodyMcSerializer` 写 RM 折线时 `ksh/ksm/kst` 一律按全局开关输出（开=省略、关=0），旧谱面的陈旧 per-note 标记不会再让已关闭的声音在导出里复活。
+  - 检查器「折线 Key 音」三开关与设置页三个复选框状态同源：任一处置切换，另一处同步刷新，状态文本改为「RM 折线 Key 音（全局）：… · 对所有 RM 折线生效（含已放置的折线）」；设置页行标题改为「RM 折线 Key 音（全局，可多选）」。
+  - 新放置折线仍按当前全局开关写入 note 的 `RmKeysound*`（与 `luma_rm` 备份保持兼容），但回放与导出已不以它为准。
+- **修复：未选中折线时右键把最后放置的折线按部分删除**：
+  - 根因：`TimelineSurface.TryPopRmSlidePointAt` 在没有选中折线时会 `HitTestRmDisplayedNote` 命中鼠标下的折线、**自动选中它**，然后 `DeleteSelectedRmWaypoint()` 删掉它的最后一个折点（或整条删除）。
+  - 现在：只有 `session.Selection.Count == 1` 且该选中项是带折点的 RM 折线、并且右键位置命中这条**选中的**折线时才撤回最后一个折点/删除整条折线；未选中或右键落在未选中的折线上时不做任何事（不自动选中、不删除、不改选区）。草稿阶段的右键撤回上一折点（`PopRmSlideDraftPoint`）不变。
+- 版本：桌面 `1.3.0.0-wildcanyon.0.2.9`，Android `versionCode 13058 / wildcanyon.0.2.9`。
+- 验证：RmFree.Specs **87 passed / 0 failed**（Key 音用例改写为全局语义：旧 per-note 标记全关仍按全局发声、三种全局组合、竖直直滑条/单点折线、导出 ksh/ksm/kst 跟随全局且旧标记不会复活）；桌面 Release 0 警告 0 错误；Android arm64 Release（同上）；UIA 冒烟：设置页三开关状态文本显示「（全局）…对所有 RM 折线生效（含已放置的折线）」；放置折线（677 Note）→ Select 工具点空白取消选中（「已选择 0 个 Note」）→ 切回折线工具在未选中的折线上右键：状态不变、未出现删除提示，Ctrl+S 后折线仍在（seg 完整）；保存的折线仍带按全局开关写入的 ksh/ksm/kst。
+
+## wildcanyon.0.2.8 功能 / 修复
+
+- **修复 RM 折线 Key 音开关不生效**：
+  - 根因：`GetSlideKeysoundSteps` / `WindowsKeySoundPlaybackCoordinator` 旧实现只在「横向步」上应用 ksh/ksm/kst；大多数折线以竖直段开头/收尾，于是开关（尤其 开头 / 尾部）按了也听不出变化，竖直直滑条更是完全没有事件。
+  - 新语义：`RmSlideKeysoundPart` 改为 `Head / Node / Tail`；`GetSlideKeysoundSteps` 返回：开头（`RmKeysoundHead`）→ 滑条头拍 `note.Beat`；折线节点（`RmKeysoundMiddle`）→ 每个中间折点拍（最后一个折点之前的所有折点；头拍上的节点归开头）；尾部（`RmKeysoundTail`）→ 最后一个折点（终点）拍。同拍只响一声（开头优先，其次节点，最后尾部；单点横向折线头拍=尾拍时只响一声）。
+  - `WindowsKeySoundPlaybackCoordinator` 直接按上述 cues 排程（尾部 cue 仍标记为长条尾音 `IsLongNoteEnd`），去掉旧的「base head / LN-end 无视开关」兜底分支；`RecordingAudioMixer` 同样按三开关（含折线节点）混音。
+  - 规格用例重写：竖直直滑条 = 开头@头拍 + 尾部@尾拍（关掉即静音）；楼梯折线含中间节点，验证 开头 / 节点 / 尾部 各开关独立生效。
+- **修复细线外观与节拍线的小缝隙**：
+  - 根因：折线绘制/命中用 `NoteYAtBeat`（含 Note 对齐锚点偏移——`贴在线上` 上移半个 Note 高、`格内靠下` 上移半个 Note 高 + 3px）；粗色带时被大色带遮住，细线 / 小方块时锚点上移量就露成和拍线之间的缝隙。
+  - 新增 `TimelineSurface.RmSlideYAtBeat`：细线外观开启时把锚点偏移扣掉，折线直接画在拍线本身（`DrawRmSlidePath`、`BuildRmSlideGeometry`、`DrawRmSlideWaypointHandles`、`TrySelectRmWaypoint`、`HitTestRmDisplayedNote`（折线部分）、`DrawRmNote` 的折线分支全部使用，命中与绘制一致）；Tap / Flick 仍按锚点位置。默认造型（细线关闭）保持原样。
+- **RM 折线分组颜色：自定义色号**：
+  - 设置页「折线分组颜色」一行新增色号输入框（`Settings.RmSlideGroupColor.Custom`，占位 `#RRGGBB`）与「自定义色号」按钮（`Settings.RmSlideGroupColor.Apply`，输入框回车也可应用）；`RmFreeRules.TryNormalizeSlideColor` 接受 `#RRGGBB` / `RRGGBB` / `#RGB` 简写 / `#AARRGGBB`（忽略透明度）/ `0xRRGGBB`，非法输入提示并不生效。
+  - 颜色写入 `meta._luma_rm_slide_color`（只有默认蓝省略；红与任意自定义色显式写入，读回时 `NormalizeSlideColor` 规范化），仍保存在折线 `luma_rm_color` 上；颜色依旧只在放下滑条头那一刻锁定进草稿，改色只影响之后开始的新折线。蓝/红按钮在自定义色激活时都不高亮，「自定义色号」按钮高亮。
+- 版本：桌面 `1.3.0.0-wildcanyon.0.2.8`，Android `versionCode 13057 / wildcanyon.0.2.8`。
+- 验证：RmFree.Specs **87 passed / 0 failed**（重写 Key 音用例为新部位语义；0.2.7 用例追加自定义色号解析/规范化/往返断言）；桌面 Release 0 警告 0 错误；Android arm64 Release 0 警告 0 错误；UIA 冒烟：开启细线 + 关闭节点音 + 分组自定义色 `#7cffb2` + 加入分组后放置，状态「已创建 RM 折线滑条 · 1 个折点（Key 音 头尾；自定义分组色 #7CFFB2）」，保存文件 `meta._luma_rm_slide_group=1 / _luma_rm_slide_color=#7CFFB2 / _luma_rm_slide_group_add=1`，新折线 `luma_rm_color=#7CFFB2`、`ksm:0`；截图确认细线落在拍线上、自定义色渲染正确。
+
+## wildcanyon.0.2.7 功能 / 修复
+
+- **RM 折线可选 Key 音播放开关（开头、折线节点、尾部，可多选）**：
+  - 新增全局放置选项（设置 → 编辑器设置 → 吸附与视图 → 「RM 折线 Key 音（放置，可多选）」）：`开头`、`折线节点`、`尾部` 三个独立复选框，任意多选组合（默认全开）；持久化到 `editor-display-settings.json`（`rmKeysoundHead/Middle/Tail`）。
+  - 新建折线时写入该折线的 `RmKeysoundHead/RmKeysoundMiddle/RmKeysoundTail`（MC 字段 `ksh/ksm/kst`，开启时省略 = 默认 1）；选中一条折线时检查器「折线 Key 音」三个同名开关显示该折线实际状态并可逐条修改。
+  - `RmFreeEditingService.CreateRmSlide/PlaceRmSlide` 新增 keysound 参数；编辑器 Key 音回放与录制混音继续按这三个开关决定横向步的发声（行为不变）。
+  - 状态文本：`已创建 RM 折线滑条 · N 个折点（Key 音 头节/…；默认绿色/蓝色分组/红色分组）`。
+- **RM 折线第二种外观「细线」**：
+  - 设置 → 编辑器设置 → 吸附与视图 → 「RM 折线细线外观（更细、方形、更直观）」；全局显示设置（`rmSlideThinStyle`），默认关闭，现有造型（绿色宽色带、圆角）完整保留为默认。
+  - 细线外观：线宽约为原色带 0.35 倍（≥2.6px）、方形端帽 + 斜接方角（`PenLineCap.Square` / `PenLineJoin.Miter`）、更小的方形滑条头与尾标记、小号方形节点手柄、方形比例的方向箭头；草稿与悬停预览同样使用；仅影响编辑器时间轴绘制，不影响导出数据与 MalodyV 显示。
+- **RM 折线分组功能（按颜色放置 + 可选加入分组 Note）**：
+  - 设置 → 编辑器设置 → 吸附与视图 → 「RM 折线分组：按颜色放置折线」（按谱面 `meta._luma_rm_slide_group`，仅 RM / 风味4K+RM 可用，可撤销）；开启后显示「折线分组颜色：蓝色（默认）/ 红色」（`_luma_rm_slide_color`，蓝=#4C8DFF，红=#FF5C5C）与「放置时同时加入当前分组（分组 Note）」（`_luma_rm_slide_group_add`）。
+  - 颜色只在开始放置折线（放下滑条头）那一刻锁定进草稿（`rmSlideDraftColor`），之后直到折线结束都不改变：中途切换颜色/设置只影响之后开始的新折线；续画已有折线沿用其原色，不改色也不改分组。
+  - 新折线写入 `UnknownData["luma_rm_color"]`（`ChartNote.RmSlideColor`），时间轴整条折线按该颜色绘制（色带、头/尾方块、方向箭头、节点手柄；不再叠加默认绿色头尾渐变）；关闭分组后新折线恢复默认绿色外观，已放置的颜色保留。
+  - 勾选「加入当前分组」时新折线 `Group = 当前放置分组`（PlacementGroup），否则为 0（未分组）；RM 谱面序列化现在会读写 `group` 字段，分组徽标照常显示。
+  - `MalodyMcSerializer`：读写 `_luma_rm_slide_group/_luma_rm_slide_color/_luma_rm_slide_group_add`；RM note 读写 `group`；`luma_rm_color` 随 UnknownData 往返。`ChartDocument.Normalize` 规范化折线颜色并清理非折线 RM Note 上的颜色键；`EditorSession.MetadataState` 纳入三个新元数据字段（切换可撤销 / 计入脏标记与联机局部撤销）；RM↔Key 转换把颜色收进 `luma_rm` 备份并在转回时恢复。
+- 版本：桌面 `1.3.0.0-wildcanyon.0.2.7`，Android `versionCode 13056 / wildcanyon.0.2.7`。
+- 验证：RmFree.Specs **87 passed / 0 failed**（新增 0.2.7 用例：Key 音开关独立多选、折线颜色/分组 Note 往返 MC、meta 开关/蓝色默认/红色显式写入、Normalize 颜色规范化与非折线清理、RM↔Key 颜色备份恢复、颜色规范助手）；桌面 Release 0 警告 0 错误；Android arm64 Release 0 警告 0 错误；UIA 冒烟（构建输出 exe）：设置页全部新控件出现并可切换，状态文本正确；开启红色分组 + 细线后放置折线得到「已创建 RM 折线滑条 · 1 个折点（Key 音 头节尾；红色分组）」，保存文件 `meta._luma_rm_slide_group=1`、`_luma_rm_slide_color=#FF5C5C`、`_luma_rm_slide_group_add=1`，新折线 `luma_rm_color=#FF5C5C`、`kst=0`（关闭尾部时）；截图确认红色折线与细线外观渲染正确。
+
+## wildcanyon.0.2.6 功能 / 修复（摘要）
+
+- **折线超界**（`meta._luma_rm_slide_oob`，X −256..511）：设置 → 编辑器设置 → 吸附与视图 的「折线超界」开关（RM / 风味4K+RM 谱面可用）；`RmFreeRules` 新增 `SlideOobMinX/MaxX`、`ClampSlideX`、`XForLaneExtended`、`TrySlideXForColumn`，`PlaceRmSlide` 增加 `headX`，`TryAppendOrthogonalStep` 增加 `allowSlideOutOfBounds`；时间轴落点/悬停/草稿/绘制、镜像、ProEditor 移动、校验、RM↔Key 备份与 MC 读写都保留超界坐标；关闭开关只阻止新的超界放置，不丢已保存的超界折线。
+- **Ctrl+M 镜像选中**：快捷键目录新增 `Mirror`（默认 `Ctrl+M`，可改键），路由到 `MirrorVisibleSelection()`（与快捷面板镜像按钮同一实现、单次撤销）；镜像时 RM 折线按 `255 − X` 翻转（含超界 X）。
+- **折线草稿 Ctrl+Z/Ctrl+Y**：`TimelineSurface.TryUndoRmSlideDraftStep/TryRedoRmSlideDraftStep` 与草稿快照栈；草稿阶段 Ctrl+Z 撤回上一草稿步骤（折点 / 同拍横向改尾 / 右键撤回的折点），无步骤时取消草稿；`MainWindow.ExecuteShortcutAsync` 在 Delete 折点处理旁接入。
+- 版本：桌面 `1.3.0.0-wildcanyon.0.2.6`，Android `13055 / wildcanyon.0.2.6`；RmFree.Specs 86 passed。
+
+## wildcanyon.0.2.5 功能 / 修复（摘要）
+
+- **事件轨道实时化**：`VividEventEvaluator` 改为播放头实时状态：`IsNoteHidden/LaneSpeedFactor/ShakeAmplitudeAt/ShakeOffsetPx/EvaluateFrame`；note消失/note出现按红线越过事件点切换并持续（区间内强制、出现优先）；单轨变速点越过后持续、区间内生效；note抖动区间内随播放头摆动；时间轴 `DrawNotes` 与 `PlaytestSurface` 同步实时求值；`EventTracksPanel` 文案更新。版本桌面 `0.2.5` / Android 13054；RmFree.Specs 84 passed。
+
+## wildcanyon.0.2.4 功能 / 修复（摘要）
+
+- **Timing 页重构**：移除「风味4K」脚本页、`Flavor4KSvPanel`、`VividFlavorScript`、`FlavorScripts` 与时间轴脚本特效渲染；新增事件轨道模型 `VividEvents.cs`（`VividEventTrack`/`VividEvent`，最多 5 条，四类事件，点/区间）与 `EventTracksPanel`；时间轴事件轨道栏绘制、单击/拖动放置、点击选中/右键删除；`EditorSession` 纳入 Vivid 与视频/背景等元数据字段的编辑比较与撤销补丁。
+- **联机**：`Session_Changed` 不再因他人/远端文档变更取消 RM 折线草稿（新建/续画）与 RM Flick 待放置；续画目标被远端删除时提示「原折线已不存在」。
+- **RM 折线续画**：保存原始折点快照，提交以 `WaypointsEqual` 比较几何（同拍横向改尾不再被判「无改动」丢弃）。
+- **SDVX 音弧曲线**：kind 20 支持 `S/SO/SI/SOSO/SISI/SISO/SOSI` 曲线（默认 B 仍直线渲染），绘制、命中、续画段与 `luma_sdvx_curve` MC 往返。
+- 版本：桌面 `0.2.4` / Android 13053；RmFree.Specs 84 passed。
 
 ## wildcanyon.0.2.3 功能 / 修复
 

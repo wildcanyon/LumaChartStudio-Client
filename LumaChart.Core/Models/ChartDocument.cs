@@ -68,7 +68,7 @@ public sealed class ChartNote
     /// </summary>
     public RmNoteKind? RmKind { get; set; }
     /// <summary>Free horizontal position 0..255; -1 derives the lane centre.</summary>
-    public int RmX { get; set; } = -1;
+    public int RmX { get; set; } = RmFreeRules.RmXUnset;
     /// <summary>Flick length in lane-width units (1..9), exported as width % 10.</summary>
     public int RmFlickUnits { get; set; } = 1;
     /// <summary>Absolute slide waypoints (head excluded). Empty for non-slides.</summary>
@@ -81,6 +81,27 @@ public sealed class ChartNote
     public bool RmKeysoundHead { get; set; } = true;
     public bool RmKeysoundMiddle { get; set; } = true;
     public bool RmKeysoundTail { get; set; } = true;
+    /// <summary>
+    /// 折线分组颜色（UnknownData["luma_rm_color"]，#RRGGBB；null = 默认绿色
+    /// 外观）。只在折线开始放置时决定，之后直到折线结束都不改变；随 RM MC
+    /// 往返，MalodyV 会忽略这个未知字段。
+    /// </summary>
+    public string? RmSlideColor =>
+        UnknownData?[RmFreeRules.SlideColorKey] is JsonValue value &&
+        value.TryGetValue<string>(out var text) && !string.IsNullOrWhiteSpace(text)
+            ? RmFreeRules.NormalizeSlideColor(text)
+            : null;
+    /// <summary>Sets (or clears, when null/blank) the 折线分组颜色 stored in UnknownData.</summary>
+    public void SetRmSlideColor(string? color)
+    {
+        if (string.IsNullOrWhiteSpace(color))
+        {
+            UnknownData?.Remove(RmFreeRules.SlideColorKey);
+            return;
+        }
+        UnknownData ??= new JsonObject();
+        UnknownData[RmFreeRules.SlideColorKey] = RmFreeRules.NormalizeSlideColor(color);
+    }
     /// <summary>vivid/stasis 4KSP note type from .vsc (0 tap, 1 wide, 2 hold, 6/7/8 special).</summary>
     public int? VividType { get; set; }
     /// <summary>vivid/stasis lane span: 1..4 lanes covered by this note.</summary>
@@ -184,7 +205,7 @@ public sealed class ChartNote
     public bool VividBackground => VividType == 10;
     public bool IsRmNote => RmKind.HasValue;
     public int EffectiveRmX(int keyCount) =>
-        RmX is >= RmFreeRules.MinX and <= RmFreeRules.MaxX
+        RmX is >= RmFreeRules.SlideOobMinX and <= RmFreeRules.SlideOobMaxX
             ? RmX
             : RmFreeRules.XForLane(keyCount, Math.Clamp(Lane, 0, Math.Max(0, keyCount - 1)));
     public JsonObject? UnknownData { get; set; }
@@ -325,6 +346,26 @@ public sealed class ChartMetadata
     public double OverallDifficulty { get; set; } = 8;
     /// <summary>osu! HP drain setting retained for osu round-trips.</summary>
     public double HpDrainRate { get; set; } = 8;
+    /// <summary>
+    /// 折线超界 (RM slide out of bounds): when true RM polylines may be placed
+    /// with X outside the 0..255 track (MalodyV reads and autoplays these values).
+    /// Available for RM Free charts (plain RM mode and 风味4K + RM). Persisted in
+    /// meta._luma_rm_slide_oob.
+    /// </summary>
+    public bool RmSlideOutOfBoundsEnabled { get; set; }
+    /// <summary>
+    /// RM 折线分组：开启后新放置的 RM 折线带分组颜色（meta._luma_rm_slide_group）。
+    /// </summary>
+    public bool RmSlideGroupingEnabled { get; set; }
+    /// <summary>
+    /// RM 折线分组放置颜色：默认蓝 (#4C8DFF) / 红 (#FF5C5C)，保存于
+    /// meta._luma_rm_slide_color（缺失时按蓝色）。
+    /// </summary>
+    public string RmSlideGroupColor { get; set; } = RmFreeRules.SlideGroupBlue;
+    /// <summary>
+    /// 放置 RM 折线时是否同时把折线加入当前放置分组（meta._luma_rm_slide_group_add）。
+    /// </summary>
+    public bool RmSlideGroupAddToGroup { get; set; }
 
     public ChartMetadata Clone() => (ChartMetadata)MemberwiseClone();
 }
@@ -408,23 +449,36 @@ public sealed class ChartDocument
             ? Math.Clamp(Metadata.HpDrainRate, 0, 10)
             : 8;
         if (IsVivid4Ksp && Vivid != null) Vivid.FinalizeLegacyVariant(this);
-        // Old kind-50 script Notes are migrated into Timing → 风味4K SV scripts and
-        // removed from the Note list, so they no longer draw/freeze as playable notes.
-        if (IsVivid4Ksp && Vivid is { IsFlavor4K: true })
+        // Old kind-50 script Notes are retired together with Timing → 风味4K scripts:
+        // only 单轨变速 entries migrate to the new 事件轨道; the rest leave the Note list.
+        if (IsVivid4Ksp && Vivid != null)
         {
             var scriptNotes = Notes.Where(n => !n.IsDraft && n.VividType == 50).ToList();
             if (scriptNotes.Count > 0)
             {
                 foreach (var scriptNote in scriptNotes)
                 {
-                    var endBeat = scriptNote.EndBeat?.Value ?? (scriptNote.Beat.Value + 4);
-                    Vivid.FlavorScripts.Add(VividScriptCodec.FromLegacyNote(
-                        scriptNote.Beat.Value, endBeat, Math.Clamp(scriptNote.Lane, 0, 19),
-                        scriptNote.VividScriptEffect));
+                    var legacy = VividLegacyScript.Parse(scriptNote.VividScriptEffect);
+                    if (legacy is not { } spec || !spec.Type.Contains("变速", StringComparison.Ordinal)) continue;
+                    var trackIndex = Vivid.EventTracks.Count > 0
+                        ? Vivid.EffectiveEventTracks()[0].Index
+                        : Vivid.AddEventTrack("事件轨道 1");
+                    if (trackIndex < 0) continue;
+                    var ev = new VividEvent
+                    {
+                        Type = VividEventTypes.LaneSpeed, Range = true, Track = trackIndex,
+                        Amplitude = spec.Amplitude, Lane = Math.Clamp(scriptNote.Lane, 0, 19)
+                    };
+                    var endBeat = scriptNote.EndBeat?.Value ?? scriptNote.Beat.Value + 4;
+                    if (endBeat - scriptNote.Beat.Value < 0.5) endBeat = scriptNote.Beat.Value + 4;
+                    ev.SetStartBeat(scriptNote.Beat.Value);
+                    ev.SetEndBeat(endBeat);
+                    ev.Normalize();
+                    Vivid.Events.Add(ev);
                 }
                 Notes.RemoveAll(n => n.VividType == 50);
             }
-            foreach (var script in Vivid.FlavorScripts) script.Normalize();
+            Vivid.NormalizeEvents();
         }
         if (IsVivid4Ksp) KeyCount = ResolveVividKeyCount(KeyCount);
         Notes.RemoveAll(n => (!n.IsDraft && (n.Lane < 0 || n.Lane >= KeyCount)) || n.Beat.Value < 0);
@@ -681,7 +735,26 @@ public sealed class ChartDocument
             note.Group = Math.Clamp(note.Group, 0, ushort.MaxValue);
             if (note.RmKind.HasValue)
             {
-                if (note.RmX is < RmFreeRules.MinX or > RmFreeRules.MaxX)
+                // 折线分组颜色 only belongs to slides: normalise valid colours and
+                // drop a stray key from non-slide RM notes.
+                if (note.RmKind == RmNoteKind.Slide)
+                {
+                    if (note.RmSlideColor is { } slideColor && note.UnknownData != null)
+                        note.UnknownData[RmFreeRules.SlideColorKey] = slideColor;
+                }
+                else
+                {
+                    note.UnknownData?.Remove(RmFreeRules.SlideColorKey);
+                }
+                if (note.RmKind == RmNoteKind.Slide)
+                {
+                    // 折线超界: a slide head may sit outside the 0..255 track when the
+                    // document enables out-of-bounds polylines. Keep the extended range
+                    // regardless of the current flag so toggling it never destroys
+                    // already-saved out-of-track geometry (only placement checks the flag).
+                    note.RmX = RmFreeRules.ClampSlideX(note.RmX, true);
+                }
+                else if (note.RmX is < RmFreeRules.MinX or > RmFreeRules.MaxX)
                     note.RmX = RmFreeRules.XForLane(KeyCount, Math.Clamp(note.Lane, 0, KeyCount - 1));
                 note.RmFlickUnits = Math.Clamp(note.RmFlickUnits <= 0 ? 1 : note.RmFlickUnits, 1, 9);
                 if (note.RmSlidePoints == null)
@@ -691,11 +764,14 @@ public sealed class ChartDocument
                 else
                 {
                     var headBeat = RmBeatBridge.ToRmBeat(note.Beat);
+                    var isSlide = note.RmKind == RmNoteKind.Slide;
                     note.RmSlidePoints = note.RmSlidePoints
                         .Select(point => new RmSlidePoint
                         {
                             Beat = point.Beat < headBeat ? headBeat : point.Beat,
-                            X = Math.Clamp(point.X, RmFreeRules.MinX, RmFreeRules.MaxX)
+                            X = isSlide
+                                ? RmFreeRules.ClampSlideX(point.X, true)
+                                : Math.Clamp(point.X, RmFreeRules.MinX, RmFreeRules.MaxX)
                         })
                         .OrderBy(point => point.Beat.Ticks)
                         .ToList();

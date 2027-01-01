@@ -88,13 +88,15 @@ public static class NoteMirrorEditingService
         if (keyCount is 4 or 5 or 6 && note.RmKind.HasValue)
         {
             var oldX = note.EffectiveRmX(keyCount);
-            note.RmX = Math.Clamp(255 - oldX, RmFreeRules.MinX, RmFreeRules.MaxX);
+            // 255 - x keeps in-track values in 0..255 and mirrors 折线超界 values
+            // (outside 0..255) to the opposite out-of-track side, so do not clamp.
+            note.RmX = 255 - oldX;
             if (note.RmKind is RmNoteKind.FlickLeft or RmNoteKind.FlickRight)
                 note.RmKind = note.RmKind == RmNoteKind.FlickLeft ? RmNoteKind.FlickRight : RmNoteKind.FlickLeft;
             if (note.RmSlidePoints is { } points)
             {
                 foreach (var point in points)
-                    point.X = Math.Clamp(255 - point.X, RmFreeRules.MinX, RmFreeRules.MaxX);
+                    point.X = 255 - point.X;
             }
         }
         // A Key-mode note may still carry its RM-only backup; mirror it too so
@@ -244,8 +246,8 @@ public static class NoteMirrorEditingService
     private static void MirrorBackupX(JsonObject node, string key)
     {
         if (node[key] is JsonValue value && value.TryGetValue<int>(out var x))
-            node[key] = Math.Clamp(255 - x, RmFreeRules.MinX, RmFreeRules.MaxX);
+            node[key] = 255 - x;
         else if (node[key] is JsonValue doubleValue && doubleValue.TryGetValue<double>(out var number))
-            node[key] = Math.Clamp(255 - (int)Math.Round(number), RmFreeRules.MinX, RmFreeRules.MaxX);
+            node[key] = 255 - (int)Math.Round(number);
     }
 }

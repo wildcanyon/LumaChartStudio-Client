@@ -195,7 +195,8 @@ public static class WindowsProEditorCommand
                             var movedBeat = RmBeatBridge.ToBeatPosition(point.Beat);
                             movedBeat = BasicChartEditingService.ApplyRelativeMove(movedBeat, beatMove);
                             point.Beat = RmBeatBridge.ToRmBeat(movedBeat);
-                            point.X = Math.Clamp(point.X + deltaX, RmFreeRules.MinX, RmFreeRules.MaxX);
+                            point.X = RmFreeRules.ClampSlideX(
+                                point.X + deltaX, document.Metadata.RmSlideOutOfBoundsEnabled);
                         }
                         note.RmSlidePoints.Sort((left, right) => left.Beat.Ticks.CompareTo(right.Beat.Ticks));
                     }

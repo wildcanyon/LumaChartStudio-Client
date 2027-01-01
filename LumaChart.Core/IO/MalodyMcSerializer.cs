@@ -92,6 +92,10 @@ public static class MalodyMcSerializer
                 EditorBackgroundPlaying = ReadInt(meta, "_luma_editor_bg_play", 1) != 0,
                 PlaybackVideoFile = ChartResourceReference.SanitizeImported(ReadString(meta, "_luma_playback_video", "")),
                 StoryboardSkinFile = ChartResourceReference.SanitizeImported(ReadString(modeExt, "skin", "")),
+                RmSlideOutOfBoundsEnabled = ReadInt(meta, "_luma_rm_slide_oob", 0) != 0,
+                RmSlideGroupingEnabled = ReadInt(meta, "_luma_rm_slide_group", 0) != 0,
+                RmSlideGroupColor = RmFreeRules.NormalizeSlideColor(ReadString(meta, "_luma_rm_slide_color", RmFreeRules.SlideGroupBlue)),
+                RmSlideGroupAddToGroup = ReadInt(meta, "_luma_rm_slide_group_add", 0) != 0,
                 PreviewTime = ReadInt(meta, "preview", 0),
                 Bpm = ReadDouble(song, "bpm", double.NaN)
             },
@@ -99,7 +103,8 @@ public static class MalodyMcSerializer
             UnknownMeta = Without(meta, "creator", "cover", "background", "video", "bga", "_luma_video_offset",
                 "_luma_editor_bg_media", "_luma_editor_bg_opacity", "_luma_editor_bg_brightness",
                 "_luma_editor_bg_tint", "_luma_editor_bg_tint_percent", "_luma_editor_bg_loop", "_luma_editor_bg_play",
-                "_luma_playback_video", "version", "preview", "mode", "song", "mode_ext"),
+                "_luma_playback_video", "_luma_rm_slide_oob", "_luma_rm_slide_group", "_luma_rm_slide_color",
+                "_luma_rm_slide_group_add", "version", "preview", "mode", "song", "mode_ext"),
             UnknownSong = Without(song, "title", "titleorg", "artist", "artistorg", "file", "bpm"),
             // bar_begin stays with the unknown mode_ext data; Serialize used to
             // overwrite every authored value with 0.
@@ -306,6 +311,12 @@ public static class MalodyMcSerializer
         var items = notes.OfType<JsonObject>().ToList();
         var keyVotes = new int[7];
         var playableCount = 0;
+        // 折线超界: slide X outside 0..255 is accepted on load regardless of the
+        // current flag (the flag only gates placement; turning it off must never
+        // make a saved out-of-track polyline unreadable). Slide points keep the
+        // extended range; taps/flicks still clamp to the 0..255 track.
+        static bool IsSlideItem(JsonObject item) =>
+            ReadInt(item, "type", 0) is 7 or 2048 || item["seg"] is JsonArray;
         foreach (var item in items)
         {
             var type = ReadInt(item, "type", 0);
@@ -313,7 +324,8 @@ public static class MalodyMcSerializer
             if (type is not (0 or 5 or 7 or 2048))
                 throw new NotSupportedException(
                     LocalizationCatalog.Format("该 mode 7 谱面不是 Free 模式 RM（发现 note type {0}）。请使用 MalodyV RM Free 谱面，或先在 LumaChart 中以普通 Key 谱面打开再转换为 RM。", type));
-            if (!TryReadInteger(item["x"], -1, out var x) || x < 0 ||
+            if (!TryReadInteger(item["x"], -1, out var x) ||
+                x < (IsSlideItem(item) ? RmFreeRules.SlideOobMinX : RmFreeRules.MinX) ||
                 !TryReadInteger(item["w"], -1, out var width) || width < 0)
                 throw new NotSupportedException("该 mode 7 谱面不是 Free 模式 RM：音符缺少 x / w 字段。");
             var widthKeyCount = RmFreeRules.KeyCountFromWidth(width);
@@ -359,7 +371,10 @@ public static class MalodyMcSerializer
 
             try
             {
-                var x = Math.Clamp(ReadInt(item, "x", 0), RmFreeRules.MinX, RmFreeRules.MaxX);
+                var rawX = ReadInt(item, "x", 0);
+                var x = IsSlideItem(item)
+                    ? RmFreeRules.ClampSlideX(rawX, true)
+                    : Math.Clamp(rawX, RmFreeRules.MinX, RmFreeRules.MaxX);
                 var width = ReadInt(item, "w", RmFreeRules.TapWidth(keyCountNow));
                 var dir = ReadInt(item, "dir", 0);
                 var seg = item["seg"] as JsonArray;
@@ -402,7 +417,7 @@ public static class MalodyMcSerializer
                             points.Add(new RmSlidePoint
                             {
                                 Beat = headBeat + relativeBeat,
-                                X = Math.Clamp(x + dx, RmFreeRules.MinX, RmFreeRules.MaxX)
+                                X = RmFreeRules.ClampSlideX(x + dx, true)
                             });
                         }
                     }
@@ -430,6 +445,8 @@ public static class MalodyMcSerializer
                 note.RmKeysoundHead = ReadInt(item, "ksh", 1) != 0;
                 note.RmKeysoundMiddle = ReadInt(item, "ksm", 1) != 0;
                 note.RmKeysoundTail = ReadInt(item, "kst", 1) != 0;
+                // RM 折线分组: the optional note-group slot (0 = ungrouped).
+                note.Group = Math.Clamp(ReadInt(item, "group", 0), 0, ushort.MaxValue);
                 note.UnknownData = OptionalUnknown(
                     item, "beat", "x", "w", "dir", "seg", "type", "column", "endbeat", "sound", "vol", "group", "offset",
                     "ksh", "ksm", "kst");
@@ -698,7 +715,7 @@ public static class MalodyMcSerializer
                 if (Math.Abs(note.SdvxWidthLanes - defaultWidth) > 1e-9)
                     obj["luma_sdvx_w"] = note.SdvxWidthLanes;
                 if (note.SdvxOpacity != 50) obj["luma_sdvx_opacity"] = note.SdvxOpacity;
-                if (note.VividType == 22 && !string.IsNullOrWhiteSpace(note.SdvxCurveType))
+                if (note.VividType is 20 or 22 && !string.IsNullOrWhiteSpace(note.SdvxCurveType))
                     obj["luma_sdvx_curve"] = VividNoteStyle.NormalizeArcCurveType(note.SdvxCurveType);
             }
             if (document.IsVivid4Ksp && (note.VividBackground || note.VividType == 40 ||
@@ -856,6 +873,9 @@ public static class MalodyMcSerializer
             item["beat"] = WriteBeat(note.Beat);
             var x = note.EffectiveRmX(keyCount);
             item["x"] = x;
+            // RM 折线分组: persist the optional note group (0 = ungrouped).
+            if (note.Group != 0) item["group"] = note.Group;
+            else item.Remove("group");
             if (document.IsVivid4Ksp) WriteVividNoteFields(item, note, document);
             var kind = note.RmKind ?? RmNoteKind.Tap;
             switch (kind)
@@ -891,9 +911,12 @@ public static class MalodyMcSerializer
                     {
                         item["w"] = slideWidth;
                         item["seg"] = segments;
-                        if (!note.RmKeysoundHead) item["ksh"] = 0;
-                        if (!note.RmKeysoundMiddle) item["ksm"] = 0;
-                        if (!note.RmKeysoundTail) item["kst"] = 0;
+                        // 0.2.9: the three Key-sound switches are global (they apply to
+                        // every RM polyline, existing or new), so the export always
+                        // follows RmSlideKeysoundPreferences instead of stale per-note flags.
+                        if (!RmSlideKeysoundPreferences.Head) item["ksh"] = 0; else item.Remove("ksh");
+                        if (!RmSlideKeysoundPreferences.Node) item["ksm"] = 0; else item.Remove("ksm");
+                        if (!RmSlideKeysoundPreferences.Tail) item["kst"] = 0; else item.Remove("kst");
                     }
                     else
                     {
@@ -1066,7 +1089,7 @@ public static class MalodyMcSerializer
             var defaultWidth = note.VividType == 21 ? 2 : note.VividType == 23 ? 1 : 0.5;
             if (Math.Abs(note.SdvxWidthLanes - defaultWidth) > 1e-9) obj["luma_sdvx_w"] = note.SdvxWidthLanes;
             if (note.SdvxOpacity != 50) obj["luma_sdvx_opacity"] = note.SdvxOpacity;
-            if (note.VividType == 22 && !string.IsNullOrWhiteSpace(note.SdvxCurveType))
+            if (note.VividType is 20 or 22 && !string.IsNullOrWhiteSpace(note.SdvxCurveType))
                 obj["luma_sdvx_curve"] = VividNoteStyle.NormalizeArcCurveType(note.SdvxCurveType);
         }
         if (note.VividBackground || note.VividType == 40 || note.VividType is 20 or 21 or 22 or 23 or 30 or 31)
@@ -1105,6 +1128,29 @@ public static class MalodyMcSerializer
     /// </summary>
     private static void WriteVideoAndStoryboardMeta(JsonObject meta, ChartMetadata metadata)
     {
+        if (metadata.RmSlideOutOfBoundsEnabled) meta["_luma_rm_slide_oob"] = 1;
+        else meta.Remove("_luma_rm_slide_oob");
+        // RM 折线分组 (colour chosen at the start of each polyline + optional
+        // note-group assignment). Only persisted when enabled; the default blue
+        // is implied when the colour key is absent.
+        if (metadata.RmSlideGroupingEnabled)
+        {
+            meta["_luma_rm_slide_group"] = 1;
+            // Blue is the default (key absent); red and any custom colour are written.
+            var groupColor = RmFreeRules.NormalizeSlideColor(metadata.RmSlideGroupColor);
+            if (!string.Equals(groupColor, RmFreeRules.SlideGroupBlue, StringComparison.OrdinalIgnoreCase))
+                meta["_luma_rm_slide_color"] = groupColor;
+            else
+                meta.Remove("_luma_rm_slide_color");
+            if (metadata.RmSlideGroupAddToGroup) meta["_luma_rm_slide_group_add"] = 1;
+            else meta.Remove("_luma_rm_slide_group_add");
+        }
+        else
+        {
+            meta.Remove("_luma_rm_slide_group");
+            meta.Remove("_luma_rm_slide_color");
+            meta.Remove("_luma_rm_slide_group_add");
+        }
         if (string.IsNullOrWhiteSpace(metadata.VideoFile)) meta.Remove("video");
         else meta["video"] = metadata.VideoFile;
         if (string.IsNullOrWhiteSpace(metadata.StoryboardFile)) meta.Remove("bga");

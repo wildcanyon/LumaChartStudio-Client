@@ -39,6 +39,7 @@ using LumaChart.Avalonia.Rendering;
 using LumaChart.Avalonia.Services;
 using LumaChart.RmFree.Core;
 using LumaChart.Avalonia.ViewModels;
+using LumaChart.Core;
 using LumaChart.Core.Analysis;
 using LumaChart.Core.IO;
 using LumaChart.Core.Editing;
@@ -576,6 +577,24 @@ public sealed class MainWindow : PlatformWindow
     private readonly CheckBox settingsHideOobLabelsBox = new() { Content = "隐藏超界轨道上方提示文字（超界 ±N）", FontSize = 11, Margin = new Thickness(2, 5, 0, 3) };
     private readonly CheckBox settingsHideVerticalGuidesBox = new() { Content = "隐藏轨道与轨道之间的竖直分隔线", FontSize = 11, Margin = new Thickness(2, 5, 0, 3) };
     private readonly CheckBox settingsNotesAboveMaskBox = new() { Content = "其他 Note 显示在遮蔽/染色 Note 上方（默认开）", FontSize = 11, Margin = new Thickness(2, 5, 0, 3), IsChecked = true };
+    private readonly CheckBox settingsRmSlideOobBox = new() { Content = "折线超界：允许 RM 折线超出轨道放置（MaV 可识别并自动播放）", FontSize = 11, Margin = new Thickness(2, 5, 0, 3) };
+    private bool rmSlideOobUpdating;
+    // 0.2.7 RM 折线：细线外观（全局显示）、Key 音放置开关（开头/折线节点/尾部，可多选）、折线分组（按颜色）。
+    private bool globalRmSlideThin;
+    private bool globalRmKeysoundHead = true;
+    private bool globalRmKeysoundMiddle = true;
+    private bool globalRmKeysoundTail = true;
+    private bool rmSlideOptionUpdating;
+    private readonly CheckBox settingsRmSlideThinBox = new() { Content = "RM 折线细线外观（更细、方形、更直观；关闭保持现有造型）", FontSize = 11, Margin = new Thickness(2, 5, 0, 3) };
+    private readonly CheckBox settingsRmKeysoundHeadBox = new() { Content = "开头", FontSize = 11, Margin = new Thickness(6, 3, 10, 3) };
+    private readonly CheckBox settingsRmKeysoundMiddleBox = new() { Content = "折线节点", FontSize = 11, Margin = new Thickness(6, 3, 10, 3) };
+    private readonly CheckBox settingsRmKeysoundTailBox = new() { Content = "尾部", FontSize = 11, Margin = new Thickness(6, 3, 10, 3) };
+    private readonly CheckBox settingsRmSlideGroupBox = new() { Content = "RM 折线分组：按颜色放置折线（颜色只在开头决定，直到折线结束不变）", FontSize = 11, Margin = new Thickness(2, 5, 0, 3) };
+    private readonly CheckBox settingsRmSlideGroupAddBox = new() { Content = "放置时同时加入当前分组（分组 Note）", FontSize = 11, Margin = new Thickness(22, 3, 0, 3) };
+    private readonly Button settingsRmSlideGroupBlueButton = new() { Content = "● 蓝色（默认）", FontSize = 11, Padding = new Thickness(8, 4), Margin = new Thickness(6, 3, 6, 3), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(3) };
+    private readonly Button settingsRmSlideGroupRedButton = new() { Content = "○ 红色", FontSize = 11, Padding = new Thickness(8, 4), Margin = new Thickness(0, 3, 6, 3), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(3) };
+    private readonly TextBox settingsRmSlideGroupCustomBox = new() { Width = 86, FontSize = 11, PlaceholderText = "#RRGGBB", Margin = new Thickness(0, 3, 4, 3), MinHeight = 22, Padding = new Thickness(5, 2, 5, 2) };
+    private readonly Button settingsRmSlideGroupCustomApplyButton = new() { Content = "自定义色号", FontSize = 11, Padding = new Thickness(8, 4), Margin = new Thickness(0, 3, 6, 3), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(3) };
     private readonly CheckBox editorScrollEffectsBox = new();
     private bool editorScrollEffectsEnabled = EditorScrollEffectSettings.Load();
     private int subColumnPlacementWidth = 4;
@@ -1608,6 +1627,11 @@ public sealed class MainWindow : PlatformWindow
         timeline.AnnotationEditRequested += (_, eventArgs) =>
             OpenAnnotationEditor(eventArgs.Annotation, eventArgs.CardBounds);
         timeline.VsmEffectMarkerClicked += (_, beat) => RevealVsmEditor(beat);
+        timeline.EventSelected += (_, id) =>
+        {
+            if (string.IsNullOrEmpty(id)) return;
+            eventTracksPanel?.SelectEvent(id);
+        };
         timeline.StatusChanged += (_, status) => viewModel.SetStatus(status);
         // Hover text is transient presentation only. Routing it through the
         // view-model used to run the full UpdateUi path on every mouse move,
@@ -10516,6 +10540,129 @@ public sealed class MainWindow : PlatformWindow
     /// MalodyV Slide Free RM. The edit is one ordinary EditorSession mutation,
     /// so Ctrl+Z restores the key chart and the existing Save/Export write it.
     /// </summary>
+    /// <summary>
+    /// 折线超界 toggle: writes the per-chart flag (meta._luma_rm_slide_oob) for
+    /// RM Free charts (plain RM mode and 风味4K + RM); undoable like other edits.
+    /// </summary>
+    private void ApplyRmSlideOutOfBoundsSetting(bool enabled)
+    {
+        var tab = viewModel.ActiveTab;
+        var session = tab?.Session;
+        if (session == null || !session.Document.IsRmFree)
+        {
+            rmSlideOobUpdating = true;
+            try { settingsRmSlideOobBox.IsChecked = false; }
+            finally { rmSlideOobUpdating = false; }
+            viewModel.SetStatus("折线超界仅在 RM / 风味4K+RM 谱面可用：请先把谱面转为 RM Free。");
+            return;
+        }
+        if (session.IsReadOnly || !session.CanEditMetadata)
+        {
+            rmSlideOobUpdating = true;
+            try { settingsRmSlideOobBox.IsChecked = session.Document.Metadata.RmSlideOutOfBoundsEnabled; }
+            finally { rmSlideOobUpdating = false; }
+            viewModel.SetStatus("当前谱面没有编辑谱面信息的权限，无法切换折线超界。");
+            return;
+        }
+        if (session.Document.Metadata.RmSlideOutOfBoundsEnabled == enabled) return;
+        session.Mutate(doc => doc.Metadata.RmSlideOutOfBoundsEnabled = enabled);
+        viewModel.SetStatus(enabled
+            ? "已开启折线超界：RM 折线可在轨道左右各一轨宽度的范围内放置（X 可超出 0–255，MaV 可识别并自动播放）· Ctrl+Z 可撤销"
+            : "已关闭折线超界：之后只能在轨道内放置 RM 折线（已存在的超界折线保留）· Ctrl+Z 可撤销");
+        timeline.InvalidateVisual();
+    }
+
+    /// <summary>0.2.7 细线外观（全局显示）：更细、方形端点/方角，只影响编辑器时间轴。</summary>
+    private void SetRmSlideThinSetting(bool enabled)
+    {
+        globalRmSlideThin = enabled;
+        ApplyGlobalDisplaySettings(save: true);
+        viewModel.SetStatus(enabled
+            ? "RM 折线外观：细线（更细、方形）· 所有谱面的折线显示立即切换"
+            : "RM 折线外观：现有造型（绿色宽色带）");
+    }
+
+    /// <summary>0.2.7 折线 Key 音放置开关（开头 / 折线节点 / 尾部，可多选）：新放置的折线写入 ksh/ksm/kst。</summary>
+    private void SetRmSlideKeysoundDefault(int part, bool value)
+    {
+        switch (part)
+        {
+            case 0: globalRmKeysoundHead = value; break;
+            case 1: globalRmKeysoundMiddle = value; break;
+            default: globalRmKeysoundTail = value; break;
+        }
+        // 0.2.9: 全局开关——立刻作用于所有 RM 折线（已放置的旧折线与之后新放置的
+        // 折线）的编辑回放、录制混音与 MalodyV 导出，而不只是新放置的折线。
+        RmSlideKeysoundPreferences.Head = globalRmKeysoundHead;
+        RmSlideKeysoundPreferences.Node = globalRmKeysoundMiddle;
+        RmSlideKeysoundPreferences.Tail = globalRmKeysoundTail;
+        ApplyGlobalDisplaySettings(save: true);
+        RefreshRmInspectorExtras(viewModel.ActiveTab);
+        timeline.InvalidateVisual();
+        // 0.2.10: the editor playback plan is an immutable snapshot built when the
+        // document / key-sound settings change. Rebuild it right now so the global
+        // 开头/折线节点/尾部 switches take effect immediately, without restarting
+        // the app or re-entering playback.
+        ScheduleKeySoundPlanRebuild();
+        var label = part switch { 0 => "开头", 1 => "折线节点", _ => "尾部" };
+        viewModel.SetStatus($"RM 折线 Key 音（全局）：{label} {(value ? "播放" : "不播放")} · 当前：开头{(globalRmKeysoundHead ? "✓" : "×")} 节点{(globalRmKeysoundMiddle ? "✓" : "×")} 尾部{(globalRmKeysoundTail ? "✓" : "×")} · 对所有 RM 折线生效（含已放置的折线）");
+    }
+
+    /// <summary>0.2.7 折线分组：修改当前 RM 谱面的分组元数据（可撤销）。</summary>
+    private void UpdateRmSlideGroupMetadata(Action<LumaChart.Core.Models.ChartMetadata> change, string statusText)
+    {
+        var session = viewModel.ActiveTab?.Session;
+        if (session == null || !session.Document.IsRmFree)
+        {
+            viewModel.SetStatus("RM 折线分组仅在 RM / 风味4K+RM 谱面可用：请先把谱面转为 RM Free。");
+            RefreshRmModeUi();
+            return;
+        }
+        if (session.IsReadOnly || !session.CanEditMetadata)
+        {
+            viewModel.SetStatus("当前谱面没有编辑谱面信息（元数据）的权限，无法修改折线分组设置。");
+            RefreshRmModeUi();
+            return;
+        }
+        session.Mutate(doc => change(doc.Metadata));
+        viewModel.SetStatus(statusText + " · Ctrl+Z 可撤销");
+        RefreshRmModeUi();
+        timeline.InvalidateVisual();
+    }
+
+    private static void StyleRmSlideColorButton(Button button, bool selected)
+    {
+        button.Content = (selected ? "● " : "○ ") + (button.Tag as string ?? "");
+        button.Foreground = new SolidColorBrush(Color.Parse(selected ? "#FFFFFF" : "#9BA2A6"));
+        button.Background = new SolidColorBrush(Color.Parse(selected ? "#3A4A63" : "#1B1F22"));
+        button.BorderBrush = new SolidColorBrush(Color.Parse(selected ? "#7FA8FF" : "#323A3E"));
+        button.Opacity = button.IsEnabled ? 1 : 0.5;
+    }
+
+    private static void StyleRmSlideCustomColorButton(Button button, bool selected)
+    {
+        button.Foreground = new SolidColorBrush(Color.Parse(selected ? "#FFFFFF" : "#9BA2A6"));
+        button.Background = new SolidColorBrush(Color.Parse(selected ? "#5A3F5E" : "#1B1F22"));
+        button.BorderBrush = new SolidColorBrush(Color.Parse(selected ? "#E08CFF" : "#323A3E"));
+        button.Opacity = button.IsEnabled ? 1 : 0.5;
+    }
+
+    /// <summary>
+    /// 0.2.8 折线分组自定义色号：把输入框里的色号（#RRGGBB / RRGGBB / #RGB /
+    /// #AARRGGBB）设为当前谱面的折线分组颜色。只影响之后开始放置的新折线。
+    /// </summary>
+    private void ApplyRmSlideCustomColor()
+    {
+        if (rmSlideOptionUpdating) return;
+        if (!RmFreeRules.TryNormalizeSlideColor(settingsRmSlideGroupCustomBox.Text, out var custom))
+        {
+            viewModel.SetStatus("自定义色号无效：请输入 #RRGGBB（如 #7CFFB2）或 #RGB 简写");
+            return;
+        }
+        UpdateRmSlideGroupMetadata(m => m.RmSlideGroupColor = custom,
+            $"RM 折线分组颜色：自定义 {custom} · 仅影响之后开始放置的新折线，进行中的折线与已放置折线颜色不变");
+    }
+
     private void ConvertActiveChartToRmFree()
     {
         var tab = viewModel.ActiveTab;
@@ -10710,46 +10857,17 @@ public sealed class MainWindow : PlatformWindow
         timeline.Focus();
     }
 
-    /// <summary>Sets one of the three per-polyline Key-sound switches for selected RM slides.</summary>
+    /// <summary>
+    /// 0.2.9: the inspector's three RM polyline Key-sound switches are the same
+    /// GLOBAL switches as the settings page (开头 / 折线节点 / 尾部) — clicking
+    /// them changes every RM polyline, placed or new, not just a selected note.
+    /// </summary>
     private void SetSelectedRmSlideKeysound(int part, bool value)
     {
         var tab = viewModel.ActiveTab;
         if (tab == null || !tab.Session.Document.IsRmFree) { RefreshRmInspectorExtras(tab); return; }
-        var session = tab.Session;
-        if (session.IsReadOnly || !session.CanEditNotes)
-        {
-            viewModel.SetStatus("当前谱面或权限不允许修改折线 Key 音开关。");
-            RefreshRmInspectorExtras(tab);
-            return;
-        }
-        var ids = session.Selection.ToArray();
-        var before = session.ChangeSerial;
-        var changed = 0;
-        session.Mutate(document =>
-        {
-            var selected = ids.ToHashSet();
-            foreach (var note in document.Notes.Where(note =>
-                         selected.Contains(note.Id) && !note.IsDraft && note.RmKind == RmNoteKind.Slide))
-            {
-                switch (part)
-                {
-                    case 0: note.RmKeysoundHead = value; break;
-                    case 1: note.RmKeysoundMiddle = value; break;
-                    default: note.RmKeysoundTail = value; break;
-                }
-                changed++;
-            }
-        });
+        SetRmSlideKeysoundDefault(part, value);
         RefreshRmInspectorExtras(tab);
-        if (session.ChangeSerial != before && changed > 0)
-        {
-            var partLabel = part switch { 0 => "横向头", 1 => "中间", _ => "横向尾" };
-            viewModel.SetStatus($"已{(value ? "开启" : "关闭")} {changed} 条折线的“{partLabel}”Key 音开关 · Ctrl+Z 可撤销");
-        }
-        else if (changed == 0)
-        {
-            viewModel.SetStatus("请先选中一条绿色 RM 折线滑条，再设置折线 Key 音开关。");
-        }
     }
 
     /// <summary>Refreshes the Flick distance and slide Key-sound controls from the active selection.</summary>
@@ -10769,9 +10887,11 @@ public sealed class MainWindow : PlatformWindow
                 only = tab.Session.Document.Notes.FirstOrDefault(note => note.Id == id && !note.IsDraft);
             }
             var isSlide = only is { RmKind: RmNoteKind.Slide, RmSlidePoints.Count: > 0 };
-            ApplyRmKeysoundToggle(rmKeysoundHeadToggle, isSlide && only!.RmKeysoundHead, isSlide);
-            ApplyRmKeysoundToggle(rmKeysoundMiddleToggle, isSlide && only!.RmKeysoundMiddle, isSlide);
-            ApplyRmKeysoundToggle(rmKeysoundTailToggle, isSlide && only!.RmKeysoundTail, isSlide);
+            // 0.2.9: the three Key-sound switches are GLOBAL (they apply to every
+            // RM polyline, placed or new) — the inspector shows the shared state.
+            ApplyRmKeysoundToggle(rmKeysoundHeadToggle, RmSlideKeysoundPreferences.Head, isSlide);
+            ApplyRmKeysoundToggle(rmKeysoundMiddleToggle, RmSlideKeysoundPreferences.Node, isSlide);
+            ApplyRmKeysoundToggle(rmKeysoundTailToggle, RmSlideKeysoundPreferences.Tail, isSlide);
             rmWaypointEditHint.IsVisible = isSlide;
 
             var isFlick = only?.RmKind is RmNoteKind.FlickLeft or RmNoteKind.FlickRight;
@@ -11047,6 +11167,52 @@ public sealed class MainWindow : PlatformWindow
             rmExportButton.IsVisible = active;
             rmExportButton.IsEnabled = active;
         }
+        // 折线超界 checkbox mirrors the active chart's meta flag and is enabled
+        // only for RM Free charts (plain RM mode / 风味4K + RM).
+        rmSlideOobUpdating = true;
+        try
+        {
+            settingsRmSlideOobBox.IsEnabled = active;
+            settingsRmSlideOobBox.IsChecked = active && document!.Metadata.RmSlideOutOfBoundsEnabled;
+        }
+        finally { rmSlideOobUpdating = false; }
+        // 0.2.7 折线分组：grouping / colour / add-to-group are per-chart metadata;
+        // the placement controls feed the timeline (colour is locked at the head).
+        rmSlideOptionUpdating = true;
+        try
+        {
+            var groupingOn = active && document!.Metadata.RmSlideGroupingEnabled;
+            var groupColor = document?.Metadata is { } groupMeta
+                ? RmFreeRules.NormalizeSlideColor(groupMeta.RmSlideGroupColor)
+                : RmFreeRules.SlideGroupBlue;
+            var blueSelected = string.Equals(groupColor, RmFreeRules.SlideGroupBlue, StringComparison.OrdinalIgnoreCase);
+            var redSelected = string.Equals(groupColor, RmFreeRules.SlideGroupRed, StringComparison.OrdinalIgnoreCase);
+            var customSelected = !blueSelected && !redSelected;
+            settingsRmSlideGroupBox.IsEnabled = active;
+            settingsRmSlideGroupBox.IsChecked = groupingOn;
+            settingsRmSlideGroupAddBox.IsEnabled = groupingOn;
+            settingsRmSlideGroupAddBox.IsChecked = groupingOn && document!.Metadata.RmSlideGroupAddToGroup;
+            settingsRmSlideGroupBlueButton.IsEnabled = groupingOn;
+            settingsRmSlideGroupRedButton.IsEnabled = groupingOn;
+            settingsRmSlideGroupCustomBox.IsEnabled = groupingOn;
+            settingsRmSlideGroupCustomApplyButton.IsEnabled = groupingOn;
+            if (settingsRmSlideGroupBlueButton.Tag == null) settingsRmSlideGroupBlueButton.Tag = "蓝色（默认）";
+            if (settingsRmSlideGroupRedButton.Tag == null) settingsRmSlideGroupRedButton.Tag = "红色";
+            StyleRmSlideColorButton(settingsRmSlideGroupBlueButton, groupingOn && blueSelected);
+            StyleRmSlideColorButton(settingsRmSlideGroupRedButton, groupingOn && redSelected);
+            StyleRmSlideCustomColorButton(settingsRmSlideGroupCustomApplyButton, groupingOn && customSelected);
+            // 0.2.8 自定义色号: show the active custom colour in the code box, but
+            // never overwrite what the user is typing.
+            if (!settingsRmSlideGroupCustomBox.IsFocused)
+            {
+                var customText = groupingOn && customSelected ? groupColor : string.Empty;
+                if (!string.Equals(settingsRmSlideGroupCustomBox.Text, customText, StringComparison.Ordinal))
+                    settingsRmSlideGroupCustomBox.Text = customText;
+            }
+            timeline.RmSlidePlacementColor = groupingOn ? groupColor : null;
+            timeline.RmSlideGroupAddToGroup = groupingOn && document!.Metadata.RmSlideGroupAddToGroup;
+        }
+        finally { rmSlideOptionUpdating = false; }
         rmConvertButton.Content = active ? "转回 Key 模式" : "转为 RM Free";
         rmConvertButton.Foreground = active
             ? new SolidColorBrush(Color.Parse("#06140E"))
@@ -11095,7 +11261,7 @@ public sealed class MainWindow : PlatformWindow
             metadataModeConversionStatusText.Text = flavor
                 ? (rm
                     ? "当前为 风味4K + RM：RM 键型与 4KSP 风味特性同时生效；RM 导出可用「导出 RM MCZ」。"
-                    : "当前为 风味4K：可使用超界/16轨/装饰/颜色/脚本等全部扩展；支持转为 RM 模式。")
+                    : "当前为 风味4K：可使用超界/16轨/装饰/颜色/事件轨道等全部扩展；支持转为 RM 模式。")
                 : vivid
                     ? "当前为 4KSP（MAV）模式：仅官方兼容特性，单向转换。4KSP MCZ 导出请使用顶部齿轮菜单的「导出」按钮。"
                     : rm
@@ -11106,7 +11272,8 @@ public sealed class MainWindow : PlatformWindow
 
     private static bool HasOnlyMavVividNotes(ChartDocument? document) =>
         document != null && !document.IsRmFree &&
-        (document.Vivid?.FlavorScripts.Count ?? 0) == 0 &&
+        (document.Vivid?.EventTracks.Count ?? 0) == 0 &&
+        (document.Vivid?.Events.Count ?? 0) == 0 &&
         !document.Notes.Any(n => !n.IsDraft && VividChartData.IsFlavorOnlyNote(n));
 
     private void RefreshVividModeUi()
@@ -11355,7 +11522,7 @@ public sealed class MainWindow : PlatformWindow
                 if (note.RmKind.HasValue)
                 {
                     note.RmKind = null;
-                    note.RmX = -1;
+                    note.RmX = RmFreeRules.RmXUnset;
                     note.RmSlidePoints = null;
                 }
                 var hadEnd = note.EndBeat.HasValue;
@@ -11479,6 +11646,11 @@ public sealed class MainWindow : PlatformWindow
                 if (root.TryGetProperty("hideOobLabels", out var a)) globalHideOobLabels = a.ValueKind == System.Text.Json.JsonValueKind.True;
                 if (root.TryGetProperty("hideVerticalGuides", out var b)) globalHideVerticalGuides = b.ValueKind == System.Text.Json.JsonValueKind.True;
                 if (root.TryGetProperty("showNotesAboveMask", out var c)) globalShowNotesAboveMask = c.ValueKind != System.Text.Json.JsonValueKind.False;
+                // 0.2.7 RM 折线：细线外观与放置 Key 音开关（未写入时保持默认：现有造型、三段全开）。
+                if (root.TryGetProperty("rmSlideThinStyle", out var d)) globalRmSlideThin = d.ValueKind == System.Text.Json.JsonValueKind.True;
+                if (root.TryGetProperty("rmKeysoundHead", out var e)) globalRmKeysoundHead = e.ValueKind != System.Text.Json.JsonValueKind.False;
+                if (root.TryGetProperty("rmKeysoundMiddle", out var f)) globalRmKeysoundMiddle = f.ValueKind != System.Text.Json.JsonValueKind.False;
+                if (root.TryGetProperty("rmKeysoundTail", out var g)) globalRmKeysoundTail = g.ValueKind != System.Text.Json.JsonValueKind.False;
             }
         }
         catch { }
@@ -11495,7 +11667,11 @@ public sealed class MainWindow : PlatformWindow
                 {
                     hideOobLabels = globalHideOobLabels,
                     hideVerticalGuides = globalHideVerticalGuides,
-                    showNotesAboveMask = globalShowNotesAboveMask
+                    showNotesAboveMask = globalShowNotesAboveMask,
+                    rmSlideThinStyle = globalRmSlideThin,
+                    rmKeysoundHead = globalRmKeysoundHead,
+                    rmKeysoundMiddle = globalRmKeysoundMiddle,
+                    rmKeysoundTail = globalRmKeysoundTail
                 }));
         }
         catch { }
@@ -11506,6 +11682,16 @@ public sealed class MainWindow : PlatformWindow
         timeline.SetHideOobLabels(globalHideOobLabels);
         timeline.SetHideVerticalGuides(globalHideVerticalGuides);
         timeline.SetShowNotesAboveMask(globalShowNotesAboveMask);
+        // 0.2.7 RM 折线：细线外观 + 放置 Key 音开关（开头 / 折线节点 / 尾部）。
+        timeline.RmSlideThinStyle = globalRmSlideThin;
+        timeline.RmSlideKeysoundHead = globalRmKeysoundHead;
+        timeline.RmSlideKeysoundMiddle = globalRmKeysoundMiddle;
+        timeline.RmSlideKeysoundTail = globalRmKeysoundTail;
+        // 0.2.9: the Key-sound switches are global — playback, recording and the
+        // exporter read these preferences for every RM polyline (old and new).
+        RmSlideKeysoundPreferences.Head = globalRmKeysoundHead;
+        RmSlideKeysoundPreferences.Node = globalRmKeysoundMiddle;
+        RmSlideKeysoundPreferences.Tail = globalRmKeysoundTail;
         timeline.InvalidateVisual();
         var previous = suppressEditorViewControls;
         suppressEditorViewControls = true;
@@ -11514,6 +11700,10 @@ public sealed class MainWindow : PlatformWindow
             settingsHideOobLabelsBox.IsChecked = globalHideOobLabels;
             settingsHideVerticalGuidesBox.IsChecked = globalHideVerticalGuides;
             settingsNotesAboveMaskBox.IsChecked = globalShowNotesAboveMask;
+            settingsRmSlideThinBox.IsChecked = globalRmSlideThin;
+            settingsRmKeysoundHeadBox.IsChecked = globalRmKeysoundHead;
+            settingsRmKeysoundMiddleBox.IsChecked = globalRmKeysoundMiddle;
+            settingsRmKeysoundTailBox.IsChecked = globalRmKeysoundTail;
         }
         finally { suppressEditorViewControls = previous; }
         if (viewModel.ActiveTab is { } tab && tab.Session.Document.IsVivid4Ksp)
@@ -14569,6 +14759,125 @@ public sealed class MainWindow : PlatformWindow
         SetupVividDisplaySetting(settingsNotesAboveMaskBox, "Settings.NotesAboveMask",
             "编辑器全局显示：开启（默认）时其他 Note 显示在遮蔽/染色 Note 上方；关闭时遮蔽/染色层盖在 Note 上方。对所有谱面立即生效并记住。",
             value => SetGlobalDisplaySettings(globalHideOobLabels, globalHideVerticalGuides, value));
+        // 折线超界：per-chart flag stored in meta._luma_rm_slide_oob; available for
+        // RM Free charts (RM mode and 风味4K + RM). MalodyV reads/autoplays them.
+        AutomationProperties.SetAutomationId(settingsRmSlideOobBox, "Settings.RmSlideOutOfBounds");
+        ToolTip.SetTip(settingsRmSlideOobBox,
+            "折线超界（仅 RM / 风味4K+RM 谱面可用）：开启后 RM 折线可在轨道左右各一轨宽度的范围外放置（X 超出 0–255，范围 -256..511），随谱面保存；实测 MalodyV 可识别并自动播放渲染。");
+        settingsRmSlideOobBox.IsCheckedChanged += (_, _) =>
+        {
+            if (suppressEditorViewControls || rmSlideOobUpdating) return;
+            ApplyRmSlideOutOfBoundsSetting(settingsRmSlideOobBox.IsChecked == true);
+        };
+        // 0.2.7 折线外观「细线」/ Key 音放置开关（开头、折线节点、尾部，可多选）/ 折线分组。
+        AutomationProperties.SetAutomationId(settingsRmSlideThinBox, "Settings.RmSlideThin");
+        ToolTip.SetTip(settingsRmSlideThinBox,
+            "RM 折线的第二种外观「细线」：线更细、方形端点与方角，路径走向更直观。默认关闭（保持现有绿色造型）。只影响编辑器时间轴显示，不影响保存/导出与 MalodyV 播放。");
+        settingsRmSlideThinBox.IsCheckedChanged += (_, _) =>
+        {
+            if (suppressEditorViewControls || rmSlideOptionUpdating) return;
+            SetRmSlideThinSetting(settingsRmSlideThinBox.IsChecked == true);
+        };
+        AutomationProperties.SetAutomationId(settingsRmKeysoundHeadBox, "Settings.RmSlideKeysound.Head");
+        AutomationProperties.SetAutomationId(settingsRmKeysoundMiddleBox, "Settings.RmSlideKeysound.Middle");
+        AutomationProperties.SetAutomationId(settingsRmKeysoundTailBox, "Settings.RmSlideKeysound.Tail");
+        ToolTip.SetTip(settingsRmKeysoundHeadBox, "全局开关：所有 RM 折线在开头（滑条头拍）是否播放 Key 音；立即对已放置和之后新放置的全部折线生效（含旧谱面），并随导出写入 ksh。可与节点/尾部任意多选。");
+        ToolTip.SetTip(settingsRmKeysoundMiddleBox, "全局开关：所有 RM 折线在折线节点（每个中间折点拍）是否播放 Key 音；立即对已放置和之后新放置的全部折线生效，并随导出写入 ksm。可与开头/尾部任意多选。");
+        ToolTip.SetTip(settingsRmKeysoundTailBox, "全局开关：所有 RM 折线在尾部（终点拍）是否播放 Key 音；立即对已放置和之后新放置的全部折线生效，并随导出写入 kst。可与开头/节点任意多选。");
+        settingsRmKeysoundHeadBox.IsCheckedChanged += (_, _) =>
+        {
+            if (suppressEditorViewControls || rmSlideOptionUpdating) return;
+            SetRmSlideKeysoundDefault(0, settingsRmKeysoundHeadBox.IsChecked == true);
+        };
+        settingsRmKeysoundMiddleBox.IsCheckedChanged += (_, _) =>
+        {
+            if (suppressEditorViewControls || rmSlideOptionUpdating) return;
+            SetRmSlideKeysoundDefault(1, settingsRmKeysoundMiddleBox.IsChecked == true);
+        };
+        settingsRmKeysoundTailBox.IsCheckedChanged += (_, _) =>
+        {
+            if (suppressEditorViewControls || rmSlideOptionUpdating) return;
+            SetRmSlideKeysoundDefault(2, settingsRmKeysoundTailBox.IsChecked == true);
+        };
+        var rmSlideKeysoundRow = new WrapPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 2, 0, 0) };
+        rmSlideKeysoundRow.Children.Add(new TextBlock
+        {
+            Text = "RM 折线 Key 音（全局，可多选）：",
+            Foreground = new SolidColorBrush(Color.Parse("#9BA2A6")),
+            FontSize = 11,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(6, 3, 0, 3)
+        });
+        rmSlideKeysoundRow.Children.Add(settingsRmKeysoundHeadBox);
+        rmSlideKeysoundRow.Children.Add(settingsRmKeysoundMiddleBox);
+        rmSlideKeysoundRow.Children.Add(settingsRmKeysoundTailBox);
+        settingsRmSlideGroupBox.Tag = "current";
+        AutomationProperties.SetAutomationId(settingsRmSlideGroupBox, "Settings.RmSlideGrouping");
+        ToolTip.SetTip(settingsRmSlideGroupBox,
+            "RM 折线分组（仅 RM / 风味4K+RM 谱面可用）：开启后可选择放置折线的颜色（默认蓝 / 红），颜色在点击滑条头那一刻锁定，之后直到折线结束都不会改变。设置随谱面保存。");
+        settingsRmSlideGroupBox.IsCheckedChanged += (_, _) =>
+        {
+            if (suppressEditorViewControls || rmSlideOptionUpdating) return;
+            var on = settingsRmSlideGroupBox.IsChecked == true;
+            UpdateRmSlideGroupMetadata(m => m.RmSlideGroupingEnabled = on,
+                on ? "已开启 RM 折线分组：之后新放置的折线使用所选分组颜色（颜色在放头时锁定，直到折线结束不变）"
+                   : "已关闭 RM 折线分组：之后新放置的折线恢复默认绿色外观（已放置的折线颜色保留）");
+        };
+        AutomationProperties.SetAutomationId(settingsRmSlideGroupBlueButton, "Settings.RmSlideGroupColor.Blue");
+        AutomationProperties.SetAutomationId(settingsRmSlideGroupRedButton, "Settings.RmSlideGroupColor.Red");
+        ToolTip.SetTip(settingsRmSlideGroupBlueButton, "RM 折线分组颜色：蓝色（默认，#4C8DFF）。只影响之后开始放置的新折线。");
+        ToolTip.SetTip(settingsRmSlideGroupRedButton, "RM 折线分组颜色：红色（#FF5C5C）。只影响之后开始放置的新折线。");
+        settingsRmSlideGroupBlueButton.Click += (_, _) =>
+        {
+            if (rmSlideOptionUpdating) return;
+            UpdateRmSlideGroupMetadata(m => m.RmSlideGroupColor = RmFreeRules.SlideGroupBlue,
+                "RM 折线分组颜色：蓝色（#4C8DFF）· 仅影响之后开始放置的新折线，进行中的折线与已放置折线颜色不变");
+        };
+        settingsRmSlideGroupRedButton.Click += (_, _) =>
+        {
+            if (rmSlideOptionUpdating) return;
+            UpdateRmSlideGroupMetadata(m => m.RmSlideGroupColor = RmFreeRules.SlideGroupRed,
+                "RM 折线分组颜色：红色（#FF5C5C）· 仅影响之后开始放置的新折线，进行中的折线与已放置折线颜色不变");
+        };
+        AutomationProperties.SetAutomationId(settingsRmSlideGroupAddBox, "Settings.RmSlideGroupAdd");
+        ToolTip.SetTip(settingsRmSlideGroupAddBox,
+            "开启后：新放置的 RM 折线会同时加入当前放置分组（分组 Note，Group = 当前放置分组），并随 RM 谱面保存 group 字段；关闭则新折线为未分组（0）。");
+        settingsRmSlideGroupAddBox.IsCheckedChanged += (_, _) =>
+        {
+            if (suppressEditorViewControls || rmSlideOptionUpdating) return;
+            var on = settingsRmSlideGroupAddBox.IsChecked == true;
+            UpdateRmSlideGroupMetadata(m => m.RmSlideGroupAddToGroup = on,
+                on ? "RM 折线分组：新折线放置时会同时加入当前放置分组（分组 Note）"
+                   : "RM 折线分组：新折线不再加入分组 Note（保持未分组 0）");
+        };
+        var rmSlideGroupColorRow = new WrapPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 1, 0, 0) };
+        rmSlideGroupColorRow.Children.Add(new TextBlock
+        {
+            Text = "折线分组颜色：",
+            Foreground = new SolidColorBrush(Color.Parse("#9BA2A6")),
+            FontSize = 11,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(22, 3, 0, 3)
+        });
+        rmSlideGroupColorRow.Children.Add(settingsRmSlideGroupBlueButton);
+        rmSlideGroupColorRow.Children.Add(settingsRmSlideGroupRedButton);
+        // 0.2.8 自定义色号：输入 #RRGGBB（也接受 RRGGBB / #RGB / #AARRGGBB），点按钮或在输入框
+        // 按 Enter 应用；只影响之后开始放置的新折线。
+        AutomationProperties.SetAutomationId(settingsRmSlideGroupCustomBox, "Settings.RmSlideGroupColor.Custom");
+        AutomationProperties.SetAutomationId(settingsRmSlideGroupCustomApplyButton, "Settings.RmSlideGroupColor.Apply");
+        ToolTip.SetTip(settingsRmSlideGroupCustomBox,
+            "RM 折线分组自定义色号：输入 #RRGGBB（如 #7CFFB2；也接受 RRGGBB、#RGB 简写或 #AARRGGBB，透明度会忽略），按 Enter 或点右侧「自定义色号」应用。只影响之后开始放置的新折线。");
+        ToolTip.SetTip(settingsRmSlideGroupCustomApplyButton,
+            "把输入框里的自定义色号设为 RM 折线分组颜色（仅影响之后开始放置的新折线；进行中的折线与已放置折线颜色不变）。");
+        settingsRmSlideGroupCustomBox.KeyDown += (_, args) =>
+        {
+            if (args.Key != Key.Enter) return;
+            ApplyRmSlideCustomColor();
+            args.Handled = true;
+        };
+        settingsRmSlideGroupCustomApplyButton.Click += (_, _) => ApplyRmSlideCustomColor();
+        rmSlideGroupColorRow.Children.Add(settingsRmSlideGroupCustomBox);
+        rmSlideGroupColorRow.Children.Add(settingsRmSlideGroupCustomApplyButton);
         AutomationProperties.SetAutomationId(frameRateLimitBox, "FrameRateLimitBox");
         AutomationProperties.SetName(frameRateLimitBox, "帧率上限");
         AutomationProperties.SetHelpText(
@@ -14707,6 +15016,12 @@ public sealed class MainWindow : PlatformWindow
             settingsHideOobLabelsBox,
             settingsHideVerticalGuidesBox,
             settingsNotesAboveMaskBox,
+            settingsRmSlideOobBox,
+            settingsRmSlideThinBox,
+            rmSlideKeysoundRow,
+            settingsRmSlideGroupBox,
+            rmSlideGroupColorRow,
+            settingsRmSlideGroupAddBox,
             editorScrollEffectsBox,
             TimingField("Note 对齐", anchorGrid),
             TimingField("栅格宽度（每列）", gridLaneWidthSlider),
@@ -17453,9 +17768,10 @@ public sealed class MainWindow : PlatformWindow
         rmFlickPanel.Children.Add(rmFlickDistanceText);
         rmFlickPanel.Children.Add(rmFlickDistancePlusButton);
 
-        // Three independent Key-sound switches for a RM polyline: horizontal
-        // head, middle horizontal steps and horizontal tail. They drive the
-        // native editor playback plan and round-trip through ksh/ksm/kst.
+        // Three independent Key-sound switches for a RM polyline: 开头 (head),
+        // 折线节点 (middle nodes) and 尾部 (tail). Each can be toggled on its own
+        // (multi-select); they drive the native editor playback plan and
+        // round-trip through ksh/ksm/kst.
         var rmKeysoundPanel = new WrapPanel
         {
             Orientation = Orientation.Horizontal,
@@ -17495,12 +17811,12 @@ public sealed class MainWindow : PlatformWindow
             rmKeysoundPanel.Children.Add(toggle);
             return toggle;
         }
-        rmKeysoundHeadToggle = MakeKeysoundToggle("横向头", "Head",
-            "折线在头拍有横向步时，在头拍播放 Key 音（使用该 Note 的 Key 音文件，未指定时用全局 Key 音）", 0);
-        rmKeysoundMiddleToggle = MakeKeysoundToggle("中间", "Middle",
-            "折线中间的每个横向步都播放 Key 音", 1);
-        rmKeysoundTailToggle = MakeKeysoundToggle("横向尾", "Tail",
-            "折线最后一步是横向步时，在尾拍播放 Key 音", 2);
+        rmKeysoundHeadToggle = MakeKeysoundToggle("开头", "Head",
+            "全局 Key 音开关（开头）：所有 RM 折线在滑条头拍播放 Key 音；与 折线节点 / 尾部 可任意多选，立即对已放置和之后新放置的折线生效（导出写入 ksh）", 0);
+        rmKeysoundMiddleToggle = MakeKeysoundToggle("折线节点", "Middle",
+            "全局 Key 音开关（折线节点）：所有 RM 折线在每个中间折点拍播放 Key 音；立即生效（导出写入 ksm）", 1);
+        rmKeysoundTailToggle = MakeKeysoundToggle("尾部", "Tail",
+            "全局 Key 音开关（尾部）：所有 RM 折线在最后一个折点（终点）拍播放 Key 音；立即生效（导出写入 kst）", 2);
         rmWaypointEditHint = new TextBlock
         {
             Text = "折点编辑：选中绿色滑条后，点击折点圆点，按 Delete / Backspace 只删除该中间节点，其余路径自动按横平竖直重新连接；Esc 取消选中。",
@@ -19903,7 +20219,7 @@ public sealed class MainWindow : PlatformWindow
     private FourKspSvPanel? fourKspSvPanel;
     private FourKspVsmEditor? fourKspVsmEditor;
     private WildcanyonSvPanel? wildcanyonSvPanel;
-    private Flavor4KSvPanel? flavor4KSvPanel;
+    private EventTracksPanel? eventTracksPanel;
     private int fourKspSvMode;
     private Action? applyTimingShell;
 
@@ -19968,8 +20284,8 @@ public sealed class MainWindow : PlatformWindow
         AutomationProperties.SetAutomationId(wcPane, "Inspector.Timing.WildcanyonSvPane");
         wildcanyonSvPanel = wcPane;
 
-        // 风味4K SV：原脚本 Note 改为 Timing 下的脚本条目（仅风味4K显示）。
-        var flavorPane = new Flavor4KSvPanel(
+        // 事件轨道：替换旧的 Timing → 风味4K 脚本页（仅风味4K显示）。
+        var eventsPane = new EventTracksPanel(
             () => viewModel.ActiveTab?.Session,
             () => timeline.CurrentBeat,
             displayScaleSettings.FontScale,
@@ -19978,10 +20294,18 @@ public sealed class MainWindow : PlatformWindow
                 timeline.InvalidateVisual();
                 RefreshTimingList((Guid?)null, force: true);
                 UpdateSelectionUi();
-            });
-        flavorPane.IsVisible = false;
-        AutomationProperties.SetAutomationId(flavorPane, "Inspector.Timing.Flavor4KSvPane");
-        flavor4KSvPanel = flavorPane;
+            },
+            (enabled, type, lane, amplitude) =>
+            {
+                timeline.EventPlacementType = type;
+                timeline.EventPlacementLane = lane;
+                timeline.EventPlacementAmplitude = amplitude;
+                timeline.EventPlacementEnabled = enabled && timingSubTabIndex == 4;
+            },
+            id => timeline.SelectEvent(string.IsNullOrEmpty(id) ? null : id));
+        eventsPane.IsVisible = false;
+        AutomationProperties.SetAutomationId(eventsPane, "Inspector.Timing.EventTrackPane");
+        eventTracksPanel = eventsPane;
 
         var svModeTab = BuildTimingSubTab("SV 变速", "Inspector.Timing.Ksv.ModeSv");
         var vsmModeTab = BuildTimingSubTab("VSM 效果与脚本", "Inspector.Timing.Ksv.ModeVsm");
@@ -20037,27 +20361,28 @@ public sealed class MainWindow : PlatformWindow
         var svTab = BuildTimingSubTab("SV 模板（未完成）", "Inspector.Timing.SubTab.Sv");
         var ksvTab = BuildTimingSubTab("4KSPSV", "Inspector.Timing.SubTab.KspSv");
         var wcTab = BuildTimingSubTab("wildcanyonSV", "Inspector.Timing.SubTab.WildcanyonSv");
-        var flavorTab = BuildTimingSubTab("风味4K", "Inspector.Timing.SubTab.Flavor4K");
+        var eventsTab = BuildTimingSubTab("事件轨道", "Inspector.Timing.SubTab.EventTracks");
 
         void Apply()
         {
             var isFlavor = viewModel.ActiveTab?.Session.Document.IsVividFlavor4K == true;
-            flavorTab.Host.IsVisible = isFlavor;
+            eventsTab.Host.IsVisible = isFlavor;
             if (!isFlavor && timingSubTabIndex == 4) timingSubTabIndex = 0;
             var showSv = timingSubTabIndex == 1;
             var showKsv = timingSubTabIndex == 2;
             var showWc = timingSubTabIndex == 3;
-            var showFlavor = timingSubTabIndex == 4 && isFlavor;
-            tablePane.IsVisible = !showSv && !showKsv && !showWc && !showFlavor;
+            var showEvents = timingSubTabIndex == 4 && isFlavor;
+            tablePane.IsVisible = !showSv && !showKsv && !showWc && !showEvents;
             svPane.IsVisible = showSv;
             ksvHost.IsVisible = showKsv;
             wcPane.IsVisible = showWc;
-            flavorPane.IsVisible = showFlavor;
-            SetTimingSubTabSelected(tableTab, !showSv && !showKsv && !showWc && !showFlavor);
+            eventsPane.IsVisible = showEvents;
+            if (!showEvents) timeline.EventPlacementEnabled = false;
+            SetTimingSubTabSelected(tableTab, !showSv && !showKsv && !showWc && !showEvents);
             SetTimingSubTabSelected(svTab, showSv);
             SetTimingSubTabSelected(ksvTab, showKsv);
             SetTimingSubTabSelected(wcTab, showWc);
-            SetTimingSubTabSelected(flavorTab, showFlavor);
+            SetTimingSubTabSelected(eventsTab, showEvents);
             // 切到 SV 面板时把起拍跟到红线：刚点过谱面时通常就想在那一拍套模板。
             if (showSv) svPane.SyncStartBeat(timeline.CurrentBeat);
             if (showKsv)
@@ -20067,18 +20392,18 @@ public sealed class MainWindow : PlatformWindow
                 ApplyKsvMode();
             }
             if (showWc) wcPane.SyncFromSession();
-            if (showFlavor) flavorPane.SyncFromSession();
+            if (showEvents) eventsPane.SyncFromSession();
         }
 
         tableTab.Button.Click += (_, _) => { timingSubTabIndex = 0; Apply(); };
         svTab.Button.Click += (_, _) => { timingSubTabIndex = 1; Apply(); };
         ksvTab.Button.Click += (_, _) => { timingSubTabIndex = 2; Apply(); };
         wcTab.Button.Click += (_, _) => { timingSubTabIndex = 3; Apply(); };
-        flavorTab.Button.Click += (_, _) => { timingSubTabIndex = 4; Apply(); };
+        eventsTab.Button.Click += (_, _) => { timingSubTabIndex = 4; Apply(); };
         applyTimingShell = Apply;
 
         // Wrap the sub-tab headers inside the inspector width: with five tabs
-        // (Timing 表 / SV 变速 / 4KSPSV / wildcanyonSV / 风味4K) a single fixed
+        // (Timing 表 / SV 变速 / 4KSPSV / wildcanyonSV / 事件轨道) a single fixed
         // row pushed the last tabs beyond the visible panel.
         var strip = new WrapPanel
         {
@@ -20089,7 +20414,7 @@ public sealed class MainWindow : PlatformWindow
         strip.Children.Add(svTab.Host);
         strip.Children.Add(ksvTab.Host);
         strip.Children.Add(wcTab.Host);
-        strip.Children.Add(flavorTab.Host);
+        strip.Children.Add(eventsTab.Host);
 
         var shell = new Grid { RowDefinitions = new RowDefinitions("Auto,*") };
         shell.Children.Add(strip);
@@ -20101,8 +20426,8 @@ public sealed class MainWindow : PlatformWindow
         shell.Children.Add(ksvHost);
         Grid.SetRow(wcPane, 1);
         shell.Children.Add(wcPane);
-        Grid.SetRow(flavorPane, 1);
-        shell.Children.Add(flavorPane);
+        Grid.SetRow(eventsPane, 1);
+        shell.Children.Add(eventsPane);
         AutomationProperties.SetAutomationId(shell, "Inspector.Timing.Shell");
 
         Apply();
@@ -22105,6 +22430,13 @@ public sealed class MainWindow : PlatformWindow
         // middle node instead of running the whole-note delete shortcut.
         if (command.Route == WindowsEditorShortcutRoute.Delete && timeline.TryDeleteSelectedRmWaypoint())
             return;
+        // An open RM polyline draft (not committed to the document yet) consumes
+        // Ctrl+Z / Ctrl+Y as draft-step undo/redo — document undo would otherwise
+        // affect unrelated earlier edits and leave the draft untouched.
+        if (command.Route == WindowsEditorShortcutRoute.Undo && timeline.TryUndoRmSlideDraftStep())
+            return;
+        if (command.Route == WindowsEditorShortcutRoute.Redo && timeline.TryRedoRmSlideDraftStep())
+            return;
         switch (command.Route)
         {
             case WindowsEditorShortcutRoute.New:
@@ -22137,6 +22469,9 @@ public sealed class MainWindow : PlatformWindow
                 break;
             case WindowsEditorShortcutRoute.SelectAll:
                 SelectAllVisibleObjects();
+                break;
+            case WindowsEditorShortcutRoute.Mirror:
+                MirrorVisibleSelection();
                 break;
             case WindowsEditorShortcutRoute.ToolSelect:
                 SetTimelineToolFromShortcut(TimelineTool.Select);

@@ -5,6 +5,7 @@ using LumaChart.Application.Exporting;
 using LumaChart.Application.Libraries;
 using LumaChart.Application.Playtest;
 using LumaChart.Application.Workspaces;
+using LumaChart.Core;
 using LumaChart.Core.Effects;
 using LumaChart.Core.IO;
 using LumaChart.Core.Models;
@@ -498,7 +499,7 @@ Test("RM Free converts back to Key mode: slides become LNs, Flick/Tap become ord
     Assert(session.Document.IsRmFree, "RM before converting back");
     session.Mutate(d => Assert(RmFreeEditingService.ConvertToKeyMode(d), "RM -> key"));
     Assert(!session.Document.IsRmFree, "key mode after converting back");
-    Assert(session.Document.Notes.All(note => note.RmKind == null && note.RmX == -1 &&
+    Assert(session.Document.Notes.All(note => note.RmKind == null && note.RmX == RmFreeRules.RmXUnset &&
         note.RmSlidePoints == null && note.RmKeysoundHead && note.RmKeysoundMiddle && note.RmKeysoundTail),
         "all RM-specific fields cleared");
     var hold = session.Document.Notes.Single(note => Math.Abs(note.Beat.Value - 1) < 1e-9);
@@ -523,86 +524,121 @@ Test("RM Free converts back to Key mode: slides become LNs, Flick/Tap become ord
     AssertEqual(ChartSignature(session.Document), rmSignature, "undo restores the exact RM chart");
 });
 
-Test("Polyline Key-sound switches gate horizontal head/middle/tail steps independently", () =>
+Test("0.2.9 RM polyline Key-sound switches are GLOBAL (head/node/tail apply to every slide, old or new)", () =>
 {
-    var staircase = RmFreeEditingService.CreateRmSlide(0, new BeatPosition(0, 0, 1), 4,
-    [
-        (new BeatPosition(0, 0, 1), 159), // horizontal head
-        (new BeatPosition(1, 0, 1), 159), // vertical
-        (new BeatPosition(1, 0, 1), 95),  // horizontal middle
-        (new BeatPosition(2, 0, 1), 95),  // vertical
-        (new BeatPosition(2, 0, 1), 31)   // horizontal tail
-    ]);
-    var all = RmFreeEditingService.GetSlideKeysoundSteps(staircase, 4);
-    CollectionEqual(all.Select(step => (step.Beat.Value, step.Part)),
-        new[] { (0.0, RmSlideKeysoundPart.HorizontalHead), (1.0, RmSlideKeysoundPart.HorizontalMiddle), (2.0, RmSlideKeysoundPart.HorizontalTail) },
-        "all three switches on");
-    staircase.RmKeysoundHead = false;
-    CollectionEqual(RmFreeEditingService.GetSlideKeysoundSteps(staircase, 4).Select(step => step.Part),
-        new[] { RmSlideKeysoundPart.HorizontalMiddle, RmSlideKeysoundPart.HorizontalTail }, "head off");
-    staircase.RmKeysoundHead = true;
-    staircase.RmKeysoundMiddle = false;
-    CollectionEqual(RmFreeEditingService.GetSlideKeysoundSteps(staircase, 4).Select(step => step.Part),
-        new[] { RmSlideKeysoundPart.HorizontalHead, RmSlideKeysoundPart.HorizontalTail }, "middle off");
-    staircase.RmKeysoundMiddle = true;
-    staircase.RmKeysoundTail = false;
-    CollectionEqual(RmFreeEditingService.GetSlideKeysoundSteps(staircase, 4).Select(step => step.Part),
-        new[] { RmSlideKeysoundPart.HorizontalHead, RmSlideKeysoundPart.HorizontalMiddle }, "tail off");
-    staircase.RmKeysoundHead = false;
-    staircase.RmKeysoundMiddle = false;
-    AssertEqual(RmFreeEditingService.GetSlideKeysoundSteps(staircase, 4).Count, 0, "all horizontal switches off");
+    var saved = (RmSlideKeysoundPreferences.Head, RmSlideKeysoundPreferences.Node, RmSlideKeysoundPreferences.Tail);
+    try
+    {
+        // Pre-existing polyline placed earlier with its old per-note flags all OFF:
+        // the global switches must still control its cues.
+        var staircase = RmFreeEditingService.CreateRmSlide(0, new BeatPosition(0, 0, 1), 4,
+        [
+            (new BeatPosition(0, 0, 1), 159), // 头拍横向折点（与开头同拍，归开头）
+            (new BeatPosition(1, 0, 1), 159), // 折线节点 @1
+            (new BeatPosition(1, 0, 1), 95),  // 折线节点 @1（同拍去重）
+            (new BeatPosition(2, 0, 1), 95),  // 折线节点 @2
+            (new BeatPosition(3, 0, 1), 95)   // 尾部 @3（竖直收尾同样有尾部音）
+        ]);
+        staircase.RmKeysoundHead = false;
+        staircase.RmKeysoundMiddle = false;
+        staircase.RmKeysoundTail = false;
+        RmSlideKeysoundPreferences.Head = true;
+        RmSlideKeysoundPreferences.Node = true;
+        RmSlideKeysoundPreferences.Tail = true;
+        CollectionEqual(RmFreeEditingService.GetSlideKeysoundSteps(staircase, 4).Select(step => (step.Beat.Value, step.Part)),
+            new[]
+            {
+                (0.0, RmSlideKeysoundPart.Head), (1.0, RmSlideKeysoundPart.Node),
+                (2.0, RmSlideKeysoundPart.Node), (3.0, RmSlideKeysoundPart.Tail)
+            },
+            "global all on: old per-note flags are ignored, head @0 / nodes @1,@2 / tail @3");
+        RmSlideKeysoundPreferences.Head = false;
+        CollectionEqual(RmFreeEditingService.GetSlideKeysoundSteps(staircase, 4).Select(step => (step.Beat.Value, step.Part)),
+            new[] { (1.0, RmSlideKeysoundPart.Node), (2.0, RmSlideKeysoundPart.Node), (3.0, RmSlideKeysoundPart.Tail) },
+            "global 开头 off silences beat 0 on every polyline");
+        RmSlideKeysoundPreferences.Head = true;
+        RmSlideKeysoundPreferences.Node = false;
+        CollectionEqual(RmFreeEditingService.GetSlideKeysoundSteps(staircase, 4).Select(step => (step.Beat.Value, step.Part)),
+            new[] { (0.0, RmSlideKeysoundPart.Head), (3.0, RmSlideKeysoundPart.Tail) },
+            "global 折线节点 off silences every waypoint node");
+        RmSlideKeysoundPreferences.Node = true;
+        RmSlideKeysoundPreferences.Tail = false;
+        CollectionEqual(RmFreeEditingService.GetSlideKeysoundSteps(staircase, 4).Select(step => (step.Beat.Value, step.Part)),
+            new[] { (0.0, RmSlideKeysoundPart.Head), (1.0, RmSlideKeysoundPart.Node), (2.0, RmSlideKeysoundPart.Node) },
+            "global 尾部 off silences the tail beat (vertical tail included)");
+        RmSlideKeysoundPreferences.Head = false;
+        RmSlideKeysoundPreferences.Node = false;
+        RmSlideKeysoundPreferences.Tail = false;
+        AssertEqual(RmFreeEditingService.GetSlideKeysoundSteps(staircase, 4).Count, 0, "all global switches off -> every polyline silent");
 
-    // A horizontal-only slide is both the head and the tail step.
-    var single = RmFreeEditingService.CreateRmSlide(0, new BeatPosition(4, 0, 1), 4,
-        [(new BeatPosition(4, 0, 1), 159)]);
-    AssertEqual(RmFreeEditingService.GetSlideKeysoundSteps(single, 4).Count, 1, "single horizontal step plays once");
-    single.RmKeysoundHead = false;
-    Assert(RmFreeEditingService.GetSlideKeysoundSteps(single, 4).Single().Part == RmSlideKeysoundPart.HorizontalTail,
-        "single step remains allowed by tail switch");
-    single.RmKeysoundHead = true;
-    single.RmKeysoundTail = false;
-    AssertEqual(RmFreeEditingService.GetSlideKeysoundSteps(single, 4).Count, 1, "single step allowed by head switch");
-    single.RmKeysoundHead = false;
-    AssertEqual(RmFreeEditingService.GetSlideKeysoundSteps(single, 4).Count, 0, "single step disabled by both switches");
+        // Straight vertical slide (no bends): its old per-note flags are still ON,
+        // yet the global switches control head and tail cues.
+        var straight = RmFreeEditingService.CreateRmStraightSlide(0, new BeatPosition(12, 0, 1), new BeatPosition(13, 0, 1), 4);
+        Assert(straight.RmKeysoundHead && straight.RmKeysoundMiddle && straight.RmKeysoundTail,
+            "old per-note flags on the straight slide stay ON (they are no longer authoritative)");
+        RmSlideKeysoundPreferences.Head = true;
+        RmSlideKeysoundPreferences.Node = true;
+        RmSlideKeysoundPreferences.Tail = true;
+        CollectionEqual(RmFreeEditingService.GetSlideKeysoundSteps(straight, 4).Select(step => (step.Beat.Value, step.Part)),
+            new[] { (12.0, RmSlideKeysoundPart.Head), (13.0, RmSlideKeysoundPart.Tail) },
+            "straight vertical slide: global head + tail (no nodes)");
+        RmSlideKeysoundPreferences.Head = false;
+        RmSlideKeysoundPreferences.Tail = false;
+        AssertEqual(RmFreeEditingService.GetSlideKeysoundSteps(straight, 4).Count, 0,
+            "global 开头/尾部 off silences the straight slide although its old flags are on");
 
-    // Last step vertical: the horizontal before it is a middle step, not a tail.
-    var verticalTail = RmFreeEditingService.CreateRmSlide(1, new BeatPosition(8, 0, 1), 4,
-    [
-        (new BeatPosition(8, 0, 1), 159),
-        (new BeatPosition(9, 0, 1), 95),
-        (new BeatPosition(10, 0, 1), 95)
-    ]);
-    var noTail = RmFreeEditingService.GetSlideKeysoundSteps(verticalTail, 4);
-    CollectionEqual(noTail.Select(step => (step.Beat.Value, step.Part)),
-        new[] { (8.0, RmSlideKeysoundPart.HorizontalHead), (9.0, RmSlideKeysoundPart.HorizontalMiddle) },
-        "vertical tail does not consume the tail switch");
-    AssertEqual(RmFreeEditingService.GetSlideKeysoundSteps(
-        RmFreeEditingService.CreateRmStraightSlide(0, new BeatPosition(12, 0, 1), new BeatPosition(13, 0, 1), 4), 4).Count,
-        0, "straight vertical slide has no horizontal keysound events");
+        // A horizontal-only slide is both head and tail on the same beat.
+        var single = RmFreeEditingService.CreateRmSlide(0, new BeatPosition(4, 0, 1), 4,
+            [(new BeatPosition(4, 0, 1), 159)]);
+        RmSlideKeysoundPreferences.Head = true;
+        RmSlideKeysoundPreferences.Tail = true;
+        CollectionEqual(RmFreeEditingService.GetSlideKeysoundSteps(single, 4).Select(step => (step.Beat.Value, step.Part)),
+            new[] { (4.0, RmSlideKeysoundPart.Head) }, "single horizontal step plays once (head wins on the shared beat)");
+        RmSlideKeysoundPreferences.Head = false;
+        CollectionEqual(RmFreeEditingService.GetSlideKeysoundSteps(single, 4).Select(step => step.Part),
+            new[] { RmSlideKeysoundPart.Tail }, "global 开头 off leaves the tail cue on that beat");
+        RmSlideKeysoundPreferences.Head = true;
+        RmSlideKeysoundPreferences.Tail = false;
+        CollectionEqual(RmFreeEditingService.GetSlideKeysoundSteps(single, 4).Select(step => step.Part),
+            new[] { RmSlideKeysoundPart.Head }, "global 尾部 off keeps the head cue");
+        RmSlideKeysoundPreferences.Head = false;
+        AssertEqual(RmFreeEditingService.GetSlideKeysoundSteps(single, 4).Count, 0, "single step disabled by both global switches");
 
-    // Round-trip through the native RM serializer (omitted when true, ksh/ksm/kst=0 when off).
-    var chart = BuildRmDocument();
-    staircase.RmKeysoundHead = true;
-    staircase.RmKeysoundMiddle = false;
-    staircase.RmKeysoundTail = false;
-    chart.Notes.Add(staircase);
-    chart.Normalize();
-    var json = MalodyMcSerializer.Serialize(chart);
-    var root = JsonNode.Parse(json)!.AsObject();
-    var exported = root["note"]!.AsArray().OfType<JsonObject>().Single(n => n["seg"] != null);
-    Assert(!exported.ContainsKey("ksh"), "true head switch is omitted");
-    AssertEqual((int)exported["ksm"]!, 0, "middle switch exports 0");
-    AssertEqual((int)exported["kst"]!, 0, "tail switch exports 0");
-    var parsed = MalodyMcSerializer.Parse(json, null, "tester");
-    var reimported = parsed.Notes.Single(n => n.RmKind == RmNoteKind.Slide);
-    Assert(reimported.RmKeysoundHead && !reimported.RmKeysoundMiddle && !reimported.RmKeysoundTail, "switches survive native round-trip");
-    AssertEqual(ChartSignature(parsed), ChartSignature(chart), "flagged slide round-trip signature");
-
-    reimported.RmKeysoundMiddle = true;
-    reimported.RmKeysoundTail = true;
-    var allOn = JsonNode.Parse(MalodyMcSerializer.Serialize(parsed))!.AsObject()["note"]!.AsArray()
-        .OfType<JsonObject>().Single(n => n["seg"] != null);
-    Assert(!allOn.ContainsKey("ksh") && !allOn.ContainsKey("ksm") && !allOn.ContainsKey("kst"), "all-true switches emit no extra fields");
+        // Export (ksh/ksm/kst) follows the GLOBAL switches too — the note's stale
+        // per-note flags (all true here) must not resurrect a switched-off cue.
+        RmSlideKeysoundPreferences.Head = true;
+        RmSlideKeysoundPreferences.Node = false;
+        RmSlideKeysoundPreferences.Tail = false;
+        staircase.RmKeysoundHead = true;
+        staircase.RmKeysoundMiddle = true;
+        staircase.RmKeysoundTail = true;
+        var chart = BuildRmDocument();
+        chart.Notes.Add(staircase);
+        chart.Normalize();
+        var json = MalodyMcSerializer.Serialize(chart);
+        var root = JsonNode.Parse(json)!.AsObject();
+        var exported = root["note"]!.AsArray().OfType<JsonObject>().Single(n => n["seg"] != null);
+        Assert(!exported.ContainsKey("ksh"), "global head on -> ksh omitted");
+        AssertEqual((int)exported["ksm"]!, 0, "global node off -> ksm exported as 0");
+        AssertEqual((int)exported["kst"]!, 0, "global tail off -> kst exported as 0");
+        var parsed = MalodyMcSerializer.Parse(json, null, "tester");
+        var reimported = parsed.Notes.Single(n => n.RmKind == RmNoteKind.Slide);
+        Assert(reimported.RmKeysoundHead && !reimported.RmKeysoundMiddle && !reimported.RmKeysoundTail,
+            "file flags describe the global switches that were active at export");
+        RmSlideKeysoundPreferences.Head = true;
+        RmSlideKeysoundPreferences.Node = true;
+        RmSlideKeysoundPreferences.Tail = true;
+        var allOn = JsonNode.Parse(MalodyMcSerializer.Serialize(parsed))!.AsObject()["note"]!.AsArray()
+            .OfType<JsonObject>().Single(n => n["seg"] != null);
+        Assert(!allOn.ContainsKey("ksh") && !allOn.ContainsKey("ksm") && !allOn.ContainsKey("kst"),
+            "global all on -> export omits ksh/ksm/kst even though the parsed note flags were off");
+    }
+    finally
+    {
+        RmSlideKeysoundPreferences.Head = saved.Head;
+        RmSlideKeysoundPreferences.Node = saved.Node;
+        RmSlideKeysoundPreferences.Tail = saved.Tail;
+    }
 });
 
 Test("Key round-trip keeps RM-specific backup, polyline deletion merges nodes, and bounds validator flags Flick", () =>
@@ -2986,7 +3022,7 @@ Test("0.2.3 音乐波形 and 锯齿 curves persist on mask/tint decals", () =>
     }
 });
 
-Test("0.2.3+ kind50 script Notes migrate to Timing 风味4K SV scripts", () =>
+Test("0.2.4 kind50 script Notes retire: 单轨变速 migrates to 事件轨道, other scripts drop", () =>
 {
     var doc = new ChartDocument
     {
@@ -2998,54 +3034,194 @@ Test("0.2.3+ kind50 script Notes migrate to Timing 风味4K SV scripts", () =>
             {
                 Lane = 1, Beat = BeatPosition.Zero, EndBeat = BeatPosition.FromDouble(4),
                 VividType = 50, VividWidth = 1,
+                VividScriptEffect = "单轨变速|幅度=1.5;时间=0.5;曲线=B;恢复=2"
+            },
+            new ChartNote
+            {
+                Lane = 2, Beat = BeatPosition.FromDouble(4), EndBeat = BeatPosition.FromDouble(8),
+                VividType = 50, VividWidth = 1,
                 VividScriptEffect = "区域倒转|幅度=1;时间=0.5;曲线=B;恢复=2"
             }
         ]
     };
     doc.Normalize();
     Assert(doc.Notes.Count == 0, "kind 50 script Notes are removed from the Note list");
-    var migrated = doc.Vivid!.FlavorScripts.Single();
-    if (!(migrated.Type == "区域倒转" && migrated.Lane == 1 &&
-          Math.Abs(migrated.StartBeat) < 1e-9 && Math.Abs(migrated.EndBeat - 4) < 1e-9 &&
-          Math.Abs(migrated.Restore - 2) < 1e-9))
-        throw new Exception($"migrated: {migrated.Type} lane={migrated.Lane} start={migrated.StartBeat} end={migrated.EndBeat} restore={migrated.Restore}");
-    Assert(migrated.Type == "区域倒转" && migrated.Lane == 1 &&
+    Assert(doc.Vivid!.EventTracks.Count == 1, "a single event track is created for migrated 单轨变速");
+    var migrated = doc.Vivid.Events.Single();
+    Assert(migrated.Type == "单轨变速" && migrated.Range && migrated.Lane == 1 &&
            Math.Abs(migrated.StartBeat) < 1e-9 && Math.Abs(migrated.EndBeat - 4) < 1e-9 &&
-           Math.Abs(migrated.Restore - 2) < 1e-9, "kind 50 migrates to flavor script with beats/params/lane");
+           Math.Abs(migrated.Amplitude - 1.5) < 1e-9,
+        $"kind 50 migrates to event track with beats/params/lane ({migrated.Type}, lane {migrated.Lane}, amp {migrated.Amplitude})");
     var parsedDoc = MalodyMcSerializer.Parse(MalodyMcSerializer.Serialize(doc));
-    Assert(parsedDoc.Vivid!.FlavorScripts.Count == 1 && parsedDoc.Vivid.FlavorScripts[0].Type == "区域倒转",
-        "flavor script round-trips through MC");
+    Assert(parsedDoc.Vivid!.EventTracks.Count == 1 && parsedDoc.Vivid.Events.Count == 1 &&
+           parsedDoc.Vivid.Events[0].Type == "单轨变速",
+        "event track + event round-trips through MC");
     // Old 0.25-beat script spans (the old click default) upgrade to a usable 4-beat span.
     var legacyShort = new ChartDocument
     {
         KeyCount = 4, IsVivid4Ksp = true,
         Vivid = new VividChartData { Variant = VividChartVariant.Flavor4K, ModeExplicit = true },
         Notes = [new ChartNote { Lane = 0, Beat = BeatPosition.FromDouble(2), EndBeat = BeatPosition.FromDouble(2.25),
-            VividType = 50, VividWidth = 1, VividScriptEffect = "扩大视角|幅度=1.35;时间=0.5;曲线=B;恢复=2" }]
+            VividType = 50, VividWidth = 1, VividScriptEffect = "单轨变速|幅度=1.35;时间=0.5;曲线=B;恢复=2" }]
     };
     legacyShort.Normalize();
     Assert(legacyShort.Notes.Count == 0, "legacy short script note migrates out of Notes");
-    Assert(Math.Abs(legacyShort.Vivid!.FlavorScripts.Single().EndBeat - 6) < 1e-9,
+    Assert(Math.Abs(legacyShort.Vivid!.Events.Single().EndBeat - 6) < 1e-9,
         "short legacy script span upgrades to 4 beats when migrated");
 });
 
-Test("0.2.3+ 风味4K SV scripts round-trip with hidden flag and beat-point text", () =>
+Test("0.2.4 事件轨道 round-trips: track name/type/point-range/hidden/beat-point text, max five tracks", () =>
 {
     var data = new VividChartData { Variant = VividChartVariant.Flavor4K, ModeExplicit = true };
-    var script = new VividFlavorScript
+    data.AddEventTrack("变速");
+    var rangeEvent = new VividEvent
     {
-        Type = "单轨变速", Amplitude = 1.5, Time = 0.5, Curve = "SO", Restore = 1.25, Lane = 2, Hidden = true
+        Track = 0, Type = VividEventTypes.LaneSpeed, Range = true, Amplitude = 1.5, Lane = 2, Hidden = true
     };
-    script.SetStartBeat(2.5);
-    script.SetEndBeat(6.25);
-    data.FlavorScripts.Add(script);
+    rangeEvent.SetStartBeat(2.5);
+    rangeEvent.SetEndBeat(6.25);
+    data.Events.Add(rangeEvent);
+    var pointEvent = new VividEvent { Track = 0, Type = VividEventTypes.NoteShake, Range = false, Amplitude = 8, Lane = -1 };
+    pointEvent.SetStartBeat(3);
+    data.Events.Add(pointEvent);
     var parsed = VividChartData.FromJson(data.ToJson());
-    var round = parsed.FlavorScripts.Single();
-    Assert(round.Type == "单轨变速" && round.Hidden && round.Lane == 2 &&
+    Assert(parsed.EventTracks.Count == 1 && parsed.EventTracks[0].Name == "变速", "event track name round-trips");
+    var round = parsed.Events.Single(ev => ev.Type == VividEventTypes.LaneSpeed);
+    Assert(round.Hidden && round.Lane == 2 && round.Range &&
            Math.Abs(round.StartBeat - 2.5) < 1e-9 && Math.Abs(round.EndBeat - 6.25) < 1e-9 &&
-           round.Curve == "SO" && Math.Abs(round.Amplitude - 1.5) < 1e-9,
-        "flavor script type/lane/hidden/beat-to-beat/curve/amplitude round-trip");
-    Assert(VividFlavorScript.PresetTypes.Contains("单轨变速"), "单轨变速 is an available script type");
+           Math.Abs(round.Amplitude - 1.5) < 1e-9,
+        "event range type/lane/hidden/beat-to-beat/amplitude round-trip");
+    var roundPoint = parsed.Events.Single(ev => ev.Type == VividEventTypes.NoteShake);
+    Assert(!roundPoint.Range && Math.Abs(roundPoint.StartBeat - 3) < 1e-9 && Math.Abs(roundPoint.EndBeat - 3) < 1e-9 &&
+           Math.Abs(roundPoint.Amplitude - 8) < 1e-9, "point event round-trips as a single-beat event");
+    Assert(VividEventTypes.All.SequenceEqual(["note消失", "note出现", "单轨变速", "note抖动"]),
+        "four event types: note消失/note出现/单轨变速/note抖动");
+    var five = new VividChartData();
+    for (var i = 0; i < 6; i++) five.AddEventTrack();
+    Assert(five.EffectiveEventTracks().Count == 5 && five.AddEventTrack() == -1, "event tracks are capped at five");
+});
+
+Test("0.2.4 event visibility/speed/shake are real-time states at the playhead + legacy flavorScripts migration", () =>
+{
+    var events = new List<VividEvent>
+    {
+        new() { Type = VividEventTypes.NoteHide, Range = false, StartBeat = 2 },
+        new() { Type = VividEventTypes.NoteShow, Range = false, StartBeat = 6 },
+        new() { Type = VividEventTypes.NoteHide, Range = true, StartBeat = 10, EndBeat = 14 },
+        new() { Type = VividEventTypes.NoteShow, Range = true, StartBeat = 11, EndBeat = 12 },
+        new() { Type = VividEventTypes.LaneSpeed, Range = false, StartBeat = 0, Amplitude = 1.5, Lane = 1 },
+        new() { Type = VividEventTypes.LaneSpeed, Range = true, StartBeat = 4, EndBeat = 8, Amplitude = 0.5, Lane = 1 },
+        new() { Type = VividEventTypes.NoteShake, Range = true, StartBeat = 5, EndBeat = 7, Amplitude = 10, Lane = -1 },
+        new() { Type = VividEventTypes.NoteShake, Range = false, StartBeat = 20, Amplitude = 6, Lane = -1 },
+    };
+    foreach (var ev in events) ev.Normalize();
+    // Visibility is a state at the playhead: nothing is hidden before the red line crosses the event.
+    Assert(!VividEventEvaluator.IsNoteHidden(events, 1, 0), "visible before the red line reaches a note消失 point");
+    Assert(VividEventEvaluator.IsNoteHidden(events, 2.5, 0), "note消失 point hides immediately after the playhead crosses it");
+    Assert(VividEventEvaluator.IsNoteHidden(events, 5.99, 0), "hidden state persists until the next visibility event");
+    Assert(!VividEventEvaluator.IsNoteHidden(events, 6.5, 0), "note出现 point restores visibility when the playhead crosses it");
+    Assert(VividEventEvaluator.IsNoteHidden(events, 10.5, 0), "note消失 range hides notes while the playhead is inside it");
+    Assert(!VividEventEvaluator.IsNoteHidden(events, 11.5, 0), "note出现 range overrides note消失 range inside the range");
+    Assert(VividEventEvaluator.IsNoteHidden(events, 13, 0), "after the 出现 range the 消失 range hides again");
+    Assert(!VividEventEvaluator.IsNoteHidden(events, 15, 0), "after the 消失 range ends the point state (visible) returns");
+    Assert(VividEventEvaluator.IsNoteHidden(events, 3, 1), "all-lane visibility events are shared by every lane");
+    // Lane speed is a playhead state as well.
+    Assert(Math.Abs(VividEventEvaluator.LaneSpeedFactor(events, 1, 2) - 1.5) < 1e-9, "lane speed point activates from its beat");
+    Assert(Math.Abs(VividEventEvaluator.LaneSpeedFactor(events, 1, 5) - 0.5) < 1e-9, "lane speed range overrides inside the range");
+    Assert(Math.Abs(VividEventEvaluator.LaneSpeedFactor(events, 1, 9) - 1.5) < 1e-9, "after the range the point state returns");
+    Assert(Math.Abs(VividEventEvaluator.LaneSpeedFactor(events, 0, 5) - 1.0) < 1e-9, "lane speed only affects its target lane");
+    // Note shake is a real-time window at the playhead (range, or one beat after a point).
+    Assert(VividEventEvaluator.ShakeAmplitudeAt(events, 6, 0, out _) == 10, "note shake applies while the playhead is inside its range");
+    Assert(VividEventEvaluator.ShakeAmplitudeAt(events, 4.5, 0, out _) == 0, "no shake before the playhead enters the range");
+    Assert(VividEventEvaluator.ShakeAmplitudeAt(events, 7.5, 0, out _) == 0, "no shake after the playhead leaves the range");
+    Assert(VividEventEvaluator.ShakeAmplitudeAt(events, 20.5, 0, out _) == 6 && VividEventEvaluator.ShakeAmplitudeAt(events, 21.5, 0, out _) == 0,
+        "note shake point covers the one beat after its beat");
+    var shakeA = VividEventEvaluator.ShakeOffsetPx(events, 6, 0, 3);
+    var shakeB = VividEventEvaluator.ShakeOffsetPx(events, 6.2, 0, 3);
+    Assert(Math.Abs(shakeA) > 0 && Math.Abs(shakeA - shakeB) > 1e-6, "note shake animates as the playhead advances");
+    var frame = VividEventEvaluator.EvaluateFrame(events, 0, 5.5);
+    Assert(frame.NotesHidden && Math.Abs(frame.LaneSpeedFactor - 1.0) < 1e-9 && frame.ShakeAmplitude == 10,
+        "EvaluateFrame bundles the real-time frame state");
+
+    var legacyJson = new JsonObject
+    {
+        ["flavorScripts"] = new JsonArray(
+            new JsonObject { ["type"] = "单轨变速", ["start"] = 1, ["end"] = 5, ["amp"] = 1.5, ["lane"] = 2 },
+            new JsonObject { ["type"] = "整体发光", ["start"] = 0, ["end"] = 4 })
+    };
+    var migrated = VividChartData.FromJson(legacyJson);
+    Assert(migrated.EventTracks.Count == 1 && migrated.Events.Single().Type == VividEventTypes.LaneSpeed &&
+           migrated.Events[0].Lane == 2 && Math.Abs(migrated.Events[0].Amplitude - 1.5) < 1e-9,
+        "legacy 单轨变速 script migrates to an event; retired script effects drop");
+});
+
+Test("0.2.4 SDVX arcs (kind 20) accept SI/SO curves and round-trip", () =>
+{
+    var doc = new ChartDocument
+    {
+        KeyCount = 4, IsVivid4Ksp = true,
+        Vivid = new VividChartData { Variant = VividChartVariant.Flavor4K, ModeExplicit = true },
+        Notes =
+        [
+            new ChartNote { Lane = 0, Beat = BeatPosition.Zero, EndBeat = BeatPosition.FromDouble(2), VividType = 20,
+                VividWidth = 1, BgStartX = 0.1, BgEndX = 0.9, SdvxWidthLanes = 0.5, SdvxCurveType = "SI" },
+            new ChartNote { Lane = 0, Beat = BeatPosition.FromDouble(2), EndBeat = BeatPosition.FromDouble(4), VividType = 20,
+                VividWidth = 1, BgStartX = 0.9, BgEndX = 0.2, SdvxWidthLanes = 0.5, SdvxCurveType = "SOSI" }
+        ]
+    };
+    doc.Normalize();
+    var round = MalodyMcSerializer.Parse(MalodyMcSerializer.Serialize(doc)).Notes.OrderBy(n => n.Beat.Value).ToArray();
+    Assert(round.Length == 2 && round[0].SdvxCurveType == "SI" && round[1].SdvxCurveType == "SOSI",
+        $"SDVX arc kind 20 SI/SOSI curve round-trips through MC ({string.Join(",", round.Select(n => n.SdvxCurveType))})");
+    Assert(VividNoteStyle.ArcCurveTypes.Contains("SO") && VividNoteStyle.ArcCurveTypes.Contains("SI") &&
+           VividNoteStyle.ArcCurveTypes.Contains("SOSO") && VividNoteStyle.ArcCurveTypes.Contains("SISI") &&
+           VividNoteStyle.ArcCurveTypes.Contains("SISO") && VividNoteStyle.ArcCurveTypes.Contains("SOSI"),
+        "SI/SO and combinations are available arc curve types");
+});
+
+Test("0.2.4 RM polyline: same-count horizontal tail edit is detected as a change", () =>
+{
+    var original = new List<(BeatPosition Beat, int X)>
+    {
+        (BeatPosition.FromDouble(1), 128), (BeatPosition.FromDouble(2), 128)
+    };
+    var edited = new List<(BeatPosition Beat, int X)>
+    {
+        (BeatPosition.FromDouble(1), 128), (BeatPosition.FromDouble(2), 192)
+    };
+    Assert(!RmFreeEditingService.WaypointsEqual(original, edited),
+        "replacing the tail X (horizontal continuation) is a real edit even though the point count is unchanged");
+    Assert(RmFreeEditingService.WaypointsEqual(original, original.ToList()),
+        "identical waypoint lists compare equal");
+});
+
+Test("0.2.4 EditorSession registers 事件轨道 edits (dirty/undo/redo) and scoped undo", () =>
+{
+    var session = new EditorSession();
+    session.ReplaceDocument(new ChartDocument
+    {
+        KeyCount = 4, IsVivid4Ksp = true,
+        Vivid = new VividChartData { Variant = VividChartVariant.Flavor4K, ModeExplicit = true }
+    });
+    var before = session.ChangeSerial;
+    session.Mutate(doc =>
+    {
+        var v = doc.Vivid!;
+        var track = v.AddEventTrack("轨 1");
+        v.Events.Add(new VividEvent
+        {
+            Track = track, Type = VividEventTypes.LaneSpeed, Range = true, StartBeat = 0, EndBeat = 4, Amplitude = 1.5, Lane = 1
+        });
+    });
+    Assert(session.ChangeSerial == before + 1 && session.Document.Vivid!.Events.Count == 1,
+        "事件轨道 edit bumps the session serial");
+    Assert(session.IsDirty, "事件轨道 edit marks the session dirty");
+    Assert(session.Undo() && session.Document.Vivid!.Events.Count == 0, "undo removes the event");
+    Assert(session.Redo() && session.Document.Vivid!.Events.Count == 1, "redo restores the event");
+    session.Mutate(doc => doc.Vivid!.Events[0].Amplitude = 2.0);
+    var result = session.UndoOwnChanges();
+    Assert(result == ScopedHistoryResult.Applied && Math.Abs(session.Document.Vivid!.Events[0].Amplitude - 1.5) < 1e-9,
+        "scoped undo reverts an event edit");
 });
 
 Test("0.2.3+ tint front/back widths and curve direction persist", () =>
@@ -3071,7 +3247,7 @@ Test("0.2.3+ tint front/back widths and curve direction persist", () =>
         "tint front/back width quarters + curve/direction round-trip");
 });
 
-Test("0.2.3+ hold opacity explicit flag and new script colour/types persist", () =>
+Test("0.2.4 hold opacity explicit flag persists alongside event tracks", () =>
 {
     var doc = new ChartDocument
     {
@@ -3079,10 +3255,11 @@ Test("0.2.3+ hold opacity explicit flag and new script colour/types persist", ()
         Vivid = new VividChartData
         {
             Variant = VividChartVariant.Flavor4K, ModeExplicit = true,
-            FlavorScripts =
+            EventTracks = [new VividEventTrack { Index = 0, Name = "主事件轨" }],
+            Events =
             [
-                new VividFlavorScript { Type = "整体发光", Color = "#FFCC88", StartBeat = 0, EndBeat = 4, Amplitude = 1.2 },
-                new VividFlavorScript { Type = "自定义颜色滤镜", Color = "#2266FF", StartBeat = 4, EndBeat = 8 }
+                new VividEvent { Track = 0, Type = VividEventTypes.NoteHide, Range = true, StartBeat = 0, EndBeat = 4 },
+                new VividEvent { Track = 0, Type = VividEventTypes.NoteShow, Range = false, StartBeat = 4 }
             ]
         },
         Notes = [new ChartNote { Lane = 0, Beat = BeatPosition.Zero, EndBeat = BeatPosition.FromDouble(2), VividType = 2, VividWidth = 1, VividOpacity = 50, VividOpacityExplicit = true }]
@@ -3090,10 +3267,229 @@ Test("0.2.3+ hold opacity explicit flag and new script colour/types persist", ()
     doc.Normalize();
     var parsed = MalodyMcSerializer.Parse(MalodyMcSerializer.Serialize(doc));
     Assert(parsed.Notes.Single().VividOpacityExplicit, "explicit opacity flag round-trips");
-    Assert(VividFlavorScript.PresetTypes.Contains("整体发光") && VividFlavorScript.PresetTypes.Contains("自定义颜色滤镜"), "new script presets exist");
-    Assert(parsed.Vivid!.FlavorScripts.Any(s => s.Type == "整体发光" && s.Color == "#FFCC88") &&
-           parsed.Vivid.FlavorScripts.Any(s => s.Type == "自定义颜色滤镜" && s.Color == "#2266FF"),
-        "new script types and colours round-trip");
+    Assert(parsed.Vivid!.EventTracks.Count == 1 && parsed.Vivid.Events.Count == 2 &&
+           parsed.Vivid.Events.Any(ev => ev.Type == VividEventTypes.NoteHide && ev.Range) &&
+           parsed.Vivid.Events.Any(ev => ev.Type == VividEventTypes.NoteShow && !ev.Range),
+        "event tracks and both visibility event shapes round-trip through MC");
+});
+
+Test("0.2.6 折线超界: slide X outside 0..255 round-trips through MC, Normalize, mirror and validation", () =>
+{
+    var doc = new ChartDocument
+    {
+        KeyCount = 4, IsRmFree = true,
+        Metadata = new ChartMetadata { Title = "oob", Artist = "a", Version = "4K", Bpm = 120, RmSlideOutOfBoundsEnabled = true },
+        Timing = [new TimingEvent { Beat = BeatPosition.Zero, Bpm = 120 }]
+    };
+    var slide = new ChartNote
+    {
+        Id = Guid.NewGuid(), Lane = 0, Beat = BeatPosition.FromDouble(1), EndBeat = BeatPosition.FromDouble(3),
+        RmKind = RmNoteKind.Slide, RmX = -33,
+        RmSlidePoints = [new RmSlidePoint { Beat = RmBeat.Parse("3:0/4"), X = 287 }]
+    };
+    doc.Notes.Add(slide);
+    doc.Normalize();
+    Assert(slide.EffectiveRmX(4) == -33, "slide head keeps its out-of-track X through Normalize");
+    Assert(slide.RmSlidePoints![0].X == 287, "slide waypoint keeps its out-of-track X through Normalize");
+    var json = MalodyMcSerializer.Serialize(doc);
+    Assert(json.Contains("_luma_rm_slide_oob"), "meta flag written");
+    var round = MalodyMcSerializer.Parse(json, null, "tester");
+    Assert(round.Metadata.RmSlideOutOfBoundsEnabled, "meta flag round-trips");
+    var rt = round.Notes.Single(n => n.RmKind == RmNoteKind.Slide);
+    Assert(rt.EffectiveRmX(4) == -33 && rt.RmSlidePoints![0].X == 287,
+        $"extended slide X round-trips through MC (head {rt.EffectiveRmX(4)}, point {rt.RmSlidePoints![0].X})");
+    Assert(ChartValidator.Validate(round).All(issue => issue.Kind != ChartIssueKind.OutOfBounds),
+        "no out-of-bounds validation issue when 折线超界 is enabled");
+    // mirroring keeps the point out of bounds on the opposite side: 255 - (-33) = 288, 255 - 287 = -32
+    var session = new EditorSession();
+    session.ReplaceDocument(round, markDirty: false);
+    Assert(NoteMirrorEditingService.MirrorSelection(session, [rt.Id]) == 1, "mirror handles OOB slide");
+    var mirrored = session.Document.Notes.Single(n => n.RmKind == RmNoteKind.Slide);
+    Assert(mirrored.EffectiveRmX(4) == 288 && mirrored.RmSlidePoints![0].X == -32,
+        $"mirror flips OOB slide X around the track centre ({mirrored.EffectiveRmX(4)} / {mirrored.RmSlidePoints![0].X})");
+    // flag off: the flag only gates placement — saved OOB slide data stays
+    // readable/kept, and validation reports the waypoint as out of bounds.
+    var offJson = json.Replace("\"_luma_rm_slide_oob\":1", "\"_luma_rm_slide_oob\":0")
+        .Replace("\"_luma_rm_slide_oob\": 1", "\"_luma_rm_slide_oob\": 0");
+    var off = MalodyMcSerializer.Parse(offJson, null, "tester");
+    Assert(!off.Metadata.RmSlideOutOfBoundsEnabled, "flag off parsed");
+    var offSlide = off.Notes.Single(n => n.RmKind == RmNoteKind.Slide);
+    Assert(offSlide.EffectiveRmX(4) == -33 && offSlide.RmSlidePoints![0].X == 287,
+        "flag off still loads saved OOB slide geometry (no data loss)");
+    Assert(ChartValidator.Validate(off).Any(issue => issue.Kind == ChartIssueKind.OutOfBounds),
+        "flag off validation reports the out-of-track waypoint");
+    Assert(VividEventTypes.All.Length == 4, "event tracks untouched by this change");
+});
+
+Test("0.2.6 RM slide OOB placement helpers + continued-polyline undo/redo", () =>
+{
+    var session = new EditorSession();
+    session.ReplaceDocument(BuildRmDocument(), markDirty: false);
+    Assert(RmFreeRules.XForLaneExtended(4, -1) == -33 && RmFreeRules.XForLaneExtended(4, 4) == 287,
+        "extended lane centres continue one lane outside each edge");
+    Assert(RmFreeRules.TrySlideXForColumn(4, 0, false, out var col0) && col0 == 31 &&
+           RmFreeRules.TrySlideXForColumn(4, 3, false, out var col3) && col3 == 223,
+        "official columns map to lane centres");
+    Assert(!RmFreeRules.TrySlideXForColumn(4, -1, false, out _) && !RmFreeRules.TrySlideXForColumn(4, 4, false, out _),
+        "no out-of-track column resolves without 折线超界");
+    Assert(RmFreeRules.TrySlideXForColumn(4, -1, true, out var oobLeft) && oobLeft == -33 &&
+           RmFreeRules.TrySlideXForColumn(4, 4, true, out var oobRight) && oobRight == 287,
+        "extended columns resolve to out-of-track X when 折线超界 is on");
+    Assert(!RmFreeRules.TrySlideXForColumn(4, -5, true, out _) && !RmFreeRules.TrySlideXForColumn(4, 8, true, out _),
+        "one track width beyond each side is the placement limit");
+    var headBeat = new BeatPosition(1, 0, 4);
+    var waypoints = new List<(BeatPosition Beat, int X)>();
+    Assert(RmFreeEditingService.TryAppendOrthogonalStep(waypoints, headBeat, -33, headBeat, 287, out _, -33,
+            allowSlideOutOfBounds: true) && waypoints.Count == 1 && waypoints[0].X == 287,
+        "orthogonal step accepts out-of-bounds X when 折线超界 is enabled");
+    var plain = new List<(BeatPosition Beat, int X)>();
+    RmFreeEditingService.TryAppendOrthogonalStep(plain, headBeat, 31, headBeat, 287, out _, 31);
+    Assert(plain.Count == 1 && plain[0].X == 255, "without the flag the appended X stays clamped to 255");
+    var id = RmFreeEditingService.PlaceRmSlide(session, 0, headBeat, waypoints, 0, headX: -33);
+    Assert(id.HasValue, "place OOB slide");
+    var placed = session.Document.Notes.Single(n => n.Id == id!.Value);
+    Assert(placed.RmKind == RmNoteKind.Slide && placed.EffectiveRmX(4) == -33 &&
+           placed.RmSlidePoints!.Single().X == 287, "OOB head/point stored on the placed slide");
+    // continue-editing mutation (append a waypoint) then Ctrl+Z / Ctrl+Y equivalents
+    session.Mutate(document =>
+    {
+        var target = document.Notes.Single(n => n.Id == id!.Value);
+        target.RmSlidePoints!.Add(new RmSlidePoint { Beat = RmBeat.Parse("2:0/4"), X = 287 });
+    });
+    Assert(session.Document.Notes.Single(n => n.Id == id!.Value).RmSlidePoints!.Count == 2,
+        "continued polyline has 2 waypoints");
+    Assert(session.Undo() && session.Document.Notes.Single(n => n.Id == id!.Value).RmSlidePoints!.Count == 1,
+        "undo removes the continued waypoint");
+    Assert(session.Redo() && session.Document.Notes.Single(n => n.Id == id!.Value).RmSlidePoints!.Count == 2,
+        "redo restores the continued waypoint");
+    // horizontal tail X move (same point count) is undoable too
+    session.Mutate(document =>
+    {
+        var target = document.Notes.Single(n => n.Id == id!.Value);
+        target.RmSlidePoints![^1] = new RmSlidePoint { Beat = target.RmSlidePoints[^1].Beat, X = 120 };
+    });
+    Assert(session.Undo() && session.Document.Notes.Single(n => n.Id == id!.Value).RmSlidePoints![^1].X == 287,
+        "undo restores the horizontal tail X");
+});
+
+Test("0.2.7 RM 折线 Key 音开关（开头/节点/尾部）/ 折线分组颜色 / 分组 Note 往返", () =>
+{
+    var session = new EditorSession();
+    session.ReplaceDocument(BuildRmDocument(), markDirty: false);
+    var headBeat = new BeatPosition(1, 0, 4);
+    var waypoints = new List<(BeatPosition Beat, int X)>
+    {
+        (new BeatPosition(1, 0, 4), 159),
+        (new BeatPosition(2, 0, 4), 159)
+    };
+    var id = RmFreeEditingService.PlaceRmSlide(session, 0, headBeat, waypoints, group: 3, headX: 31,
+        keysoundHead: true, keysoundMiddle: false, keysoundTail: false, slideColor: RmFreeRules.SlideGroupRed);
+    Assert(id.HasValue, "place RM slide with keysound flags + colour + group");
+    var note = session.Document.Notes.Single(n => n.Id == id!.Value);
+    Assert(note.RmKeysoundHead && !note.RmKeysoundMiddle && !note.RmKeysoundTail,
+        "keysound switches are independent (开头/节点/尾部 multi-select)");
+    Assert(note.RmSlideColor == RmFreeRules.SlideGroupRed, "red grouping colour stored on the slide");
+    Assert(note.Group == 3, "slide added to the chosen note group (分组 Note)");
+    // 默认值：未指定颜色 = 无分组颜色（默认绿色外观），三段 Key 音全开。
+    var plainWaypoints = new List<(BeatPosition Beat, int X)> { (new BeatPosition(3, 0, 4), 95) };
+    var plainId = RmFreeEditingService.PlaceRmSlide(session, 1, new BeatPosition(3, 0, 4), plainWaypoints);
+    Assert(plainId.HasValue, "place plain RM slide");
+    var plain = session.Document.Notes.Single(n => n.Id == plainId!.Value);
+    Assert(plain.RmSlideColor == null && plain.Group == 0 && plain.RmKeysoundHead && plain.RmKeysoundMiddle && plain.RmKeysoundTail,
+        "default slide keeps green look, group 0 and all keysound switches on");
+
+    // MC round trip keeps ksh/ksm/kst, luma_rm_color and group.
+    var doc = BuildRmDocument();
+    doc.Metadata.RmSlideGroupingEnabled = true;
+    doc.Metadata.RmSlideGroupColor = RmFreeRules.SlideGroupRed;
+    doc.Metadata.RmSlideGroupAddToGroup = true;
+    doc.Notes.Add(new ChartNote
+    {
+        Id = id!.Value, Lane = 0, Beat = headBeat, EndBeat = new BeatPosition(2, 0, 4), Group = 3,
+        RmKind = RmNoteKind.Slide, RmX = 31,
+        RmKeysoundHead = true, RmKeysoundMiddle = false, RmKeysoundTail = false,
+        RmSlidePoints = [new RmSlidePoint { Beat = RmBeat.Parse("2:0/4"), X = 159 }],
+        UnknownData = new JsonObject { ["luma_rm_color"] = RmFreeRules.SlideGroupRed }
+    });
+    // 0.2.9: exported ksh/ksm/kst follow the GLOBAL key-sound switches.
+    var savedKsounds = (RmSlideKeysoundPreferences.Head, RmSlideKeysoundPreferences.Node, RmSlideKeysoundPreferences.Tail);
+    (RmSlideKeysoundPreferences.Head, RmSlideKeysoundPreferences.Node, RmSlideKeysoundPreferences.Tail) = (true, false, false);
+    var json = MalodyMcSerializer.Serialize(doc);
+    (RmSlideKeysoundPreferences.Head, RmSlideKeysoundPreferences.Node, RmSlideKeysoundPreferences.Tail) = savedKsounds;
+    var round = MalodyMcSerializer.Parse(json, null, "tester");
+    Assert(round.Metadata.RmSlideGroupingEnabled && round.Metadata.RmSlideGroupAddToGroup &&
+           round.Metadata.RmSlideGroupColor == RmFreeRules.SlideGroupRed,
+        "RM 折线分组 metadata round-trips (enabled/red/add-to-group)");
+    var rt = round.Notes.Single(n => n.RmKind == RmNoteKind.Slide);
+    Assert(rt.RmKeysoundHead && !rt.RmKeysoundMiddle && !rt.RmKeysoundTail, "ksh/ksm/kst from the global switches land in the MC file");
+    Assert(rt.RmSlideColor == RmFreeRules.SlideGroupRed, "luma_rm_color round-trips through MC");
+    Assert(rt.Group == 3, "RM note group round-trips through MC");
+    // Blue is the default and is implied when the colour key is absent.
+    var blue = BuildRmDocument();
+    blue.Metadata.RmSlideGroupingEnabled = true;
+    var blueRound = MalodyMcSerializer.Parse(MalodyMcSerializer.Serialize(blue), null, "tester");
+    Assert(blueRound.Metadata.RmSlideGroupingEnabled && blueRound.Metadata.RmSlideGroupColor == RmFreeRules.SlideGroupBlue &&
+           !blueRound.Metadata.RmSlideGroupAddToGroup, "default grouping colour is blue");
+    Assert(!MalodyMcSerializer.Serialize(blue).Contains("_luma_rm_slide_color"), "blue colour is not written explicitly");
+
+    // Normalize keeps/normalises slide colour and strips it from non-slide notes.
+    var normal = BuildRmDocument();
+    normal.Notes.Add(new ChartNote
+    {
+        Lane = 0, Beat = BeatPosition.Zero, RmKind = RmNoteKind.Slide, RmX = 31,
+        RmSlidePoints = [new RmSlidePoint { Beat = new RmBeat(0), X = 31 }],
+        UnknownData = new JsonObject { ["luma_rm_color"] = "#ff5c5c" }
+    });
+    normal.Notes.Add(new ChartNote
+    {
+        Lane = 0, Beat = BeatPosition.FromDouble(1), RmKind = RmNoteKind.Tap, RmX = 31,
+        UnknownData = new JsonObject { ["luma_rm_color"] = "#FF0000" }
+    });
+    normal.Normalize();
+    Assert(normal.Notes[0].RmSlideColor == "#FF5C5C", "Normalize upper-cases/normalises the slide colour");
+    Assert(normal.Notes[1].RmSlideColor == null, "Normalize strips a stray colour from non-slide RM notes");
+
+    // RM -> Key -> RM keeps the colour through the luma_rm backup.
+    var convert = BuildRmDocument();
+    convert.Notes.Add(new ChartNote
+    {
+        Id = Guid.NewGuid(), Lane = 0, Beat = BeatPosition.FromDouble(1), RmKind = RmNoteKind.Slide, RmX = 31,
+        RmSlidePoints = [new RmSlidePoint { Beat = new RmBeat(0), X = 31 }], UnknownData = new JsonObject { ["luma_rm_color"] = RmFreeRules.SlideGroupBlue }
+    });
+    Assert(RmFreeEditingService.ConvertToKeyMode(convert), "RM -> Key");
+    Assert(convert.Notes[0].RmSlideColor == null, "colour moves into the luma_rm backup while in Key mode");
+    Assert(RmFreeEditingService.ConvertToRmFree(convert), "Key -> RM");
+    Assert(convert.Notes[0].RmSlideColor == RmFreeRules.SlideGroupBlue, "slide colour restored on Key -> RM");
+    Assert(RmFreeRules.NormalizeSlideColor("bad") == RmFreeRules.SlideGroupBlue &&
+           RmFreeRules.NormalizeSlideColor("#80FF5C5C") == "#FF5C5C" &&
+           RmFreeRules.IsSlideGroupRed("#ff5c5c"), "colour normalisation helper");
+
+    // 0.2.8 自定义色号（#RRGGBB / RRGGBB / #RGB / #AARRGGBB）与往返。
+    Assert(RmFreeRules.TryNormalizeSlideColor("#7cffb2", out var customColor) && customColor == "#7CFFB2", "custom colour #RRGGBB parses");
+    Assert(RmFreeRules.TryNormalizeSlideColor("7cffb2", out var bareColor) && bareColor == "#7CFFB2", "custom colour without # parses");
+    Assert(RmFreeRules.TryNormalizeSlideColor("#39F", out var shortColor) && shortColor == "#3399FF", "custom colour #RGB shorthand expands");
+    Assert(RmFreeRules.TryNormalizeSlideColor("#80112233", out var argbColor) && argbColor == "#112233", "custom colour #AARRGGBB drops alpha");
+    Assert(!RmFreeRules.TryNormalizeSlideColor("#12", out _) && !RmFreeRules.TryNormalizeSlideColor("xyz", out _) &&
+           !RmFreeRules.TryNormalizeSlideColor("", out _), "invalid custom colour codes are rejected");
+    var customDoc = BuildRmDocument();
+    customDoc.Metadata.RmSlideGroupingEnabled = true;
+    customDoc.Metadata.RmSlideGroupColor = "#7cffb2";
+    customDoc.Metadata.RmSlideGroupAddToGroup = true;
+    var customJson = MalodyMcSerializer.Serialize(customDoc);
+    Assert(customJson.Contains("#7CFFB2"), "custom grouping colour is written to meta._luma_rm_slide_color");
+    var customRound = MalodyMcSerializer.Parse(customJson, null, "tester");
+    Assert(customRound.Metadata.RmSlideGroupingEnabled && customRound.Metadata.RmSlideGroupAddToGroup &&
+           customRound.Metadata.RmSlideGroupColor == "#7CFFB2", "custom grouping colour round-trips through MC meta");
+    var customSession = new EditorSession();
+    customSession.ReplaceDocument(BuildRmDocument(), markDirty: false);
+    var customId = RmFreeEditingService.PlaceRmSlide(customSession, 0, new BeatPosition(1, 0, 4),
+        [(new BeatPosition(1, 0, 4), 159)], headX: 31, slideColor: "#7cffb2");
+    Assert(customId.HasValue, "place slide with custom colour");
+    var customNote = customSession.Document.Notes.Single(n => n.Id == customId!.Value);
+    Assert(customNote.RmSlideColor == "#7CFFB2", "custom colour stored uppercased on the slide");
+    var customNoteRound = MalodyMcSerializer.Parse(MalodyMcSerializer.Serialize(customSession.Document), null, "tester")
+        .Notes.Single(n => n.RmKind == RmNoteKind.Slide);
+    Assert(customNoteRound.RmSlideColor == "#7CFFB2", "custom slide colour round-trips through MC note");
 });
 
 Test("0.2.3+ background decoration copy/paste keeps nodes; mirror flips node X; detach FreeX persists", () =>
